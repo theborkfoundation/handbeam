@@ -77,6 +77,25 @@ function statusLabel(status: StreamStatus): string {
   }
 }
 
+function statusBadge(status: StreamStatus): { badge: string; dot: string } {
+  if (status === 'error') {
+    return {
+      badge: 'border-rose-900/60 bg-rose-950/30 text-rose-300',
+      dot: 'bg-rose-400',
+    }
+  }
+  if (status === 'streaming') {
+    return {
+      badge: 'border-neutral-800 bg-neutral-900 text-neutral-300',
+      dot: 'bg-emerald-400',
+    }
+  }
+  return {
+    badge: 'border-neutral-800 bg-neutral-900 text-neutral-400',
+    dot: status === 'idle' ? 'bg-neutral-600' : 'bg-amber-400',
+  }
+}
+
 export function StreamView({ server, onBack }: StreamViewProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -164,12 +183,7 @@ export function StreamView({ server, onBack }: StreamViewProps) {
     stream.status === 'starting' ||
     stream.status === 'reconnecting'
 
-  const statusColor =
-    stream.status === 'streaming'
-      ? 'text-neutral-300'
-      : stream.status === 'error'
-        ? 'text-rose-400'
-        : 'text-neutral-500'
+  const badge = statusBadge(stream.status)
 
   const iconButton = (active: boolean) =>
     `flex h-9 w-9 items-center justify-center rounded-md transition active:scale-95 ${
@@ -180,7 +194,7 @@ export function StreamView({ server, onBack }: StreamViewProps) {
 
   return (
     <div className="safe-top flex h-dvh w-full flex-col overflow-hidden bg-neutral-950 text-neutral-100">
-      <header className="header-x relative z-30 flex shrink-0 items-center gap-2 border-b border-neutral-800 bg-neutral-950/95 py-2">
+      <header className="header-x relative z-30 flex h-[53px] shrink-0 items-center gap-2 border-b border-neutral-800 bg-neutral-950/95">
         <button
           type="button"
           aria-label="Back to servers"
@@ -191,19 +205,48 @@ export function StreamView({ server, onBack }: StreamViewProps) {
         </button>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium text-white">{server.name}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-medium leading-5 text-white">
+              {server.name}
+            </span>
             <span
-              className={`shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] ${statusColor}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[0.1em] ${badge.badge}`}
             >
+              <span className={`h-1.5 w-1.5 rounded-full ${badge.dot}`} />
               {statusLabel(stream.status)}
             </span>
           </div>
-          <div className="truncate font-mono text-[11px] text-neutral-500">
-            {metadata
-              ? `${metadata.video.width}×${metadata.video.height}, ${metadata.video.fps} fps${metadata.audio.enabled ? ', audio' : ''}`
-              : server.url.replace(/^wss?:\/\//, '')}
-          </div>
+          {metadata ? (
+            <dl className="flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden text-[10px] leading-4 text-neutral-500 sm:gap-x-3 sm:text-[11px]">
+              <div className="flex shrink-0 gap-1 whitespace-nowrap">
+                <dt>
+                  <span className="hidden sm:inline">Resolution</span>
+                  <span className="sm:hidden">Res</span>
+                </dt>
+                <dd className="text-neutral-300">
+                  {metadata.video.width}×{metadata.video.height}
+                </dd>
+              </div>
+              <div className="flex shrink-0 gap-1 whitespace-nowrap">
+                <dt>
+                  <span className="hidden sm:inline">Frame rate</span>
+                  <span className="sm:hidden">Rate</span>
+                </dt>
+                <dd className="text-neutral-300">{metadata.video.fps} fps</dd>
+              </div>
+              <div className="flex shrink-0 gap-1 whitespace-nowrap">
+                <dt>Audio</dt>
+                <dd className="text-neutral-300">{metadata.audio.enabled ? 'On' : 'Off'}</dd>
+              </div>
+            </dl>
+          ) : (
+            <div className="flex min-w-0 gap-1 text-[11px] leading-4 text-neutral-500">
+              <span className="shrink-0">Address</span>
+              <span className="truncate font-mono text-neutral-400">
+                {server.url.replace(/^wss?:\/\//, '')}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">

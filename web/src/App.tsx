@@ -1,6 +1,15 @@
 import { Eye, EyeOff, Pencil, Plus, Play, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link, NavLink, Redirect, Route, Switch, useLocation } from 'react-router-dom'
+import {
+  Link,
+  NavLink,
+  Redirect,
+  Route,
+  Switch,
+  useHistory,
+  useLocation,
+  useRouteMatch,
+} from 'react-router-dom'
 import { HelpPage } from './components/HelpPage'
 import { StreamView } from './components/StreamView'
 import {
@@ -26,8 +35,9 @@ const labelClass = 'mb-1.5 block font-mono text-[11px] uppercase tracking-[0.14e
 
 export default function App() {
   const location = useLocation()
+  const history = useHistory()
+  const serverMatch = useRouteMatch<{ id: string }>({ path: '/servers/:id', exact: true })
   const [servers, setServers] = useState<ServerEntry[]>(() => loadServers())
-  const [activeServer, setActiveServer] = useState<ServerEntry | null>(null)
   const [lastServerId, setLastServerId] = useState<string | null>(() => loadLastServerId())
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -66,7 +76,7 @@ export default function App() {
   const connect = (server: ServerEntry) => {
     setLastServerId(server.id)
     saveLastServerId(server.id)
-    setActiveServer(server)
+    history.push(`/servers/${server.id}`)
   }
 
   const saveDraft = (connectAfter: boolean) => {
@@ -114,14 +124,16 @@ export default function App() {
     }
   }
 
-  if (activeServer) {
-    return <StreamView server={activeServer} onBack={() => setActiveServer(null)} />
+  if (serverMatch) {
+    const server = servers.find((entry) => entry.id === serverMatch.params.id)
+    if (!server) return <Redirect to="/" />
+    return <StreamView server={server} onBack={() => history.push('/')} />
   }
 
   return (
     <div className="safe-top flex min-h-dvh flex-col bg-neutral-950 text-neutral-100">
-      <header className="border-b border-neutral-800">
-        <div className="page-x mx-auto flex w-full max-w-3xl items-center justify-between py-4">
+      <header className="h-[53px] border-b border-neutral-800">
+        <div className="page-x mx-auto flex h-full w-full max-w-3xl items-center justify-between">
           <Link to="/" className="text-sm font-semibold tracking-tight text-white">
             Handbeam
           </Link>
