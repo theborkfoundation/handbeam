@@ -1,9 +1,9 @@
 /*
  * SDL2 input lag test for Handbeam.
  *
- * Draws a bright ball sweeping left to right across a bar. Whenever a
- * controller button is pressed, measures the time since the ball crossed the
- * marked center of the bar and shows/logs the result.
+ * Draws an unpredictable green -> yellow -> red traffic light. When a
+ * controller button is pressed while the light is red, measures the time since
+ * the red light turned on and shows/logs the result.
  */
 
 #define _GNU_SOURCE
@@ -25,20 +25,23 @@
 #define WIN_H 480
 #define MAX_CONTROLLERS 8
 
-#define SWEEP_SECONDS 4.0
-#define IGNORE_EARLY_MS (-250.0)
+#define GREEN_MIN 2.0
+#define GREEN_MAX 4.5
+#define YELLOW_MIN 0.5
+#define YELLOW_MAX 1.3
+#define RED_HOLD 2.5
+#define RED_AFTER_PRESS 0.8
 #define SAMPLE_HISTORY 5
 
-#define BAR_X 40
-#define BAR_Y 120
-#define BAR_W 560
-#define BAR_H 46
-#define CENTER_X (BAR_X + BAR_W / 2)
-#define BALL_Y (BAR_Y + BAR_H / 2)
-#define BALL_OUTER_R 16
-#define BALL_INNER_R 12
-#define BALL_MIN_X (BAR_X + BALL_OUTER_R + 3)
-#define BALL_MAX_X (BAR_X + BAR_W - BALL_OUTER_R - 3)
+#define LAMP_PANEL_X 176
+#define LAMP_PANEL_Y 78
+#define LAMP_PANEL_W 288
+#define LAMP_PANEL_H 80
+#define LAMP_Y 118
+#define LAMP_GREEN_X 232
+#define LAMP_YELLOW_X 320
+#define LAMP_RED_X 408
+#define LAMP_R 30
 #define FONT_CELL_W 6
 #define FONT_GLYPH_H 7
 
@@ -52,8 +55,12 @@ static const SDL_Color COL_MUTED = {148, 163, 184, 255};
 static const SDL_Color COL_DIM = {100, 116, 139, 255};
 static const SDL_Color COL_CYAN = {34, 211, 238, 255};
 static const SDL_Color COL_AMBER = {251, 191, 36, 255};
-static const SDL_Color COL_BALL_OUTER = {234, 88, 12, 255};
-static const SDL_Color COL_BALL_INNER = {253, 224, 71, 255};
+static const SDL_Color COL_GREEN_ON = {34, 197, 94, 255};
+static const SDL_Color COL_GREEN_OFF = {20, 83, 45, 255};
+static const SDL_Color COL_YELLOW_ON = {250, 204, 21, 255};
+static const SDL_Color COL_YELLOW_OFF = {113, 63, 18, 255};
+static const SDL_Color COL_RED_ON = {239, 68, 68, 255};
+static const SDL_Color COL_RED_OFF = {127, 29, 29, 255};
 
 typedef struct {
   char ch;
@@ -139,8 +146,17 @@ static bool g_ui_texture_target = false;
 static ControllerSlot g_controllers[MAX_CONTROLLERS];
 static int g_controller_count = 0;
 
-static double g_start_time = 0.0;
-static double g_center0 = 0.0;
+typedef enum {
+  LIGHT_GREEN,
+  LIGHT_YELLOW,
+  LIGHT_RED,
+} LightPhase;
+
+static LightPhase g_phase = LIGHT_GREEN;
+static double g_phase_end = 0.0;
+static double g_red_start = 0.0;
+static bool g_red_responded = false;
+static uint64_t g_rng_state = 0;
 
 static int g_sample_count = 0;
 static double g_last_ms = 0.0;
@@ -168,6 +184,77 @@ static void log_line(const char *fmt, ...) {
   va_end(ap);
   fputc('\n', stdout);
   fflush(stdout);
+}
+
+static const char *phase_name(LightPhase phase) {
+  switch (phase) {
+    case LIGHT_GREEN:
+      return "green";
+    case LIGHT_YELLOW:
+      return "yellow";
+    case LIGHT_RED:
+      return "red";
+  }
+  return "?";
+}
+
+static void seed_rng(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  uint64_t state = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^
+                   ((uint64_t)getpid() << 17) ^ 0x9e3779b97f4a7c15ULL;
+  if (state == 0) state = 0x9e3779b97f4a7c15ULL;
+  g_rng_state = state;
+}
+
+static uint64_t rng_next(void) {
+  uint64_t x = g_rng_state;
+  x ^= x >> 12;
+  x ^= x << 25;
+  x ^= x >> 27;
+  g_rng_state = x;
+  return x * 0x2545f4914f6cdd1dULL;
+}
+
+static double rng_range(double low, double high) {
+  double unit = (double)(rng_next() >> 11) * (1.0 / 9007199254740992.0);
+  return low + unit * (high - low);
+}
+
+static void enter_light_phase(LightPhase phase, double start) {
+  g_phase = phase;
+  switch (phase) {
+    case LIGHT_GREEN:
+      g_phase_end = start + rng_range(GREEN_MIN, GREEN_MAX);
+      break;
+    case LIGHT_YELLOW:
+      g_phase_end = start + rng_range(YELLOW_MIN, YELLOW_MAX);
+      break;
+    case LIGHT_RED:
+      g_red_start = start;
+      g_red_responded = false;
+      g_phase_end = start + RED_HOLD;
+      break;
+  }
+  g_ui_dirty = true;
+}
+
+static void advance_light(double now) {
+  int guard = 0;
+  while (now >= g_phase_end && guard++ < 1000) {
+    double start = g_phase_end;
+    switch (g_phase) {
+      case LIGHT_GREEN:
+        enter_light_phase(LIGHT_YELLOW, start);
+        break;
+      case LIGHT_YELLOW:
+        enter_light_phase(LIGHT_RED, start);
+        break;
+      case LIGHT_RED:
+        enter_light_phase(LIGHT_GREEN, start);
+        break;
+    }
+  }
 }
 
 static void init_glyph_lookup(void) {
@@ -288,32 +375,34 @@ static void draw_ui_contents(void) {
   int status_scale = text_width(status, 2) > WIN_W - 32 ? 1 : 2;
   draw_text(status, 16, 24, status_scale, COL_MUTED);
 
-  draw_text_centered("PRESS ANY CONTROLLER BUTTON AT CENTER MARK", WIN_W / 2, 62, 2, COL_TEXT);
-  draw_text_centered("CENTER", WIN_W / 2, 88, 2, COL_CYAN);
+  draw_text_centered("PRESS ANY BUTTON THE MOMENT THE LIGHT TURNS RED", WIN_W / 2, 58, 2,
+                     COL_TEXT);
 
-  /* Bar track and center marker. */
-  draw_box(BAR_X, BAR_Y, BAR_W, BAR_H, 2, COL_BORDER, COL_TRACK);
-  fill_rect(CENTER_X - 2, 104, 4, 78, COL_CYAN);
+  /* Traffic light housing; the lamps themselves are drawn dynamically. */
+  draw_box(LAMP_PANEL_X, LAMP_PANEL_Y, LAMP_PANEL_W, LAMP_PANEL_H, 2, COL_BORDER, COL_TRACK);
+  draw_text_centered("GREEN", LAMP_GREEN_X, 164, 2, COL_MUTED);
+  draw_text_centered("YELLOW", LAMP_YELLOW_X, 164, 2, COL_MUTED);
+  draw_text_centered("RED", LAMP_RED_X, 164, 2, COL_MUTED);
 
   /* Result panel. */
-  draw_box(20, 192, WIN_W - 40, 208, 2, COL_BORDER, COL_PANEL);
+  draw_box(20, 190, WIN_W - 40, 224, 2, COL_BORDER, COL_PANEL);
 
-  draw_text("LAST LAG", 44, 206, 2, COL_AMBER);
-  draw_text("AVERAGE", 340, 206, 2, COL_CYAN);
+  draw_text("LAST LAG", 44, 204, 2, COL_AMBER);
+  draw_text("AVERAGE", 340, 204, 2, COL_CYAN);
 
   char buf[256];
   if (g_sample_count > 0) {
     snprintf(buf, sizeof(buf), "%.0f MS", g_last_ms);
-    draw_text(buf, 44, 226, 4, COL_AMBER);
+    draw_text(buf, 44, 224, 4, COL_AMBER);
     double avg = g_sum_ms / (double)g_sample_count;
     snprintf(buf, sizeof(buf), "%.0f MS", avg);
-    draw_text(buf, 340, 226, 4, COL_CYAN);
+    draw_text(buf, 340, 224, 4, COL_CYAN);
   } else {
-    draw_text("--- MS", 44, 226, 4, COL_DIM);
-    draw_text("--- MS", 340, 226, 4, COL_DIM);
+    draw_text("--- MS", 44, 224, 4, COL_DIM);
+    draw_text("--- MS", 340, 224, 4, COL_DIM);
   }
 
-  fill_rect(40, 268, WIN_W - 80, 1, COL_BORDER);
+  fill_rect(40, 264, WIN_W - 80, 1, COL_BORDER);
 
   if (g_sample_count > 0) {
     snprintf(buf, sizeof(buf), "MIN %.0f MS   MAX %.0f MS   SAMPLES %d", g_min_ms, g_max_ms,
@@ -321,7 +410,7 @@ static void draw_ui_contents(void) {
   } else {
     snprintf(buf, sizeof(buf), "MIN --- MS   MAX --- MS   SAMPLES 0");
   }
-  draw_text(buf, 44, 280, 2, COL_TEXT);
+  draw_text(buf, 44, 276, 2, COL_TEXT);
 
   int used = snprintf(buf, sizeof(buf), "LAST 5:");
   if (g_history_count == 0) {
@@ -331,20 +420,23 @@ static void draw_ui_contents(void) {
       used += snprintf(buf + used, sizeof(buf) - (size_t)used, " %.0f", g_history[i]);
     }
   }
-  draw_text(buf, 44, 306, 2, g_history_count > 0 ? COL_MUTED : COL_DIM);
+  draw_text(buf, 44, 302, 2, g_history_count > 0 ? COL_MUTED : COL_DIM);
 
-  if (g_sample_count == 0) {
-    draw_text_centered("WAITING FOR FIRST BUTTON PRESS...", WIN_W / 2, 332, 2, COL_MUTED);
+  if (g_phase == LIGHT_RED) {
+    if (g_red_responded) {
+      draw_text_centered("RECORDED - WAIT FOR NEXT RED", WIN_W / 2, 328, 2, COL_MUTED);
+    } else {
+      draw_text_centered("RED LIGHT - PRESS NOW", WIN_W / 2, 328, 2, COL_RED_ON);
+    }
   } else {
-    draw_text_centered("LAG = CENTER CROSSING TO BUTTON EVENT", WIN_W / 2, 332, 2, COL_MUTED);
+    draw_text_centered("WAITING FOR RED LIGHT...", WIN_W / 2, 328, 2, COL_MUTED);
   }
 
-  draw_text_centered("LAG INCLUDES VIDEO STREAM + INPUT + REACTION TIME", WIN_W / 2, 358, 1,
+  draw_text_centered("LAG INCLUDES VIDEO STREAM + INPUT + REACTION TIME", WIN_W / 2, 354, 1,
                      COL_DIM);
-  draw_text_centered("NEGATIVE LAG MEANS BUTTON ARRIVED BEFORE THE CROSSING", WIN_W / 2, 372, 1,
-                     COL_DIM);
+  draw_text_centered("PRESSES BEFORE RED LIGHT ARE IGNORED", WIN_W / 2, 368, 1, COL_DIM);
 
-  draw_text_centered("ESC QUITS", WIN_W / 2, 434, 2, COL_DIM);
+  draw_text_centered("ESC QUITS", WIN_W / 2, 436, 2, COL_DIM);
 }
 
 static void rebuild_ui_texture(void) {
@@ -355,6 +447,7 @@ static void rebuild_ui_texture(void) {
 }
 
 static void render(double now) {
+  advance_light(now);
   if (g_ui_dirty) {
     rebuild_ui_texture();
     g_ui_dirty = false;
@@ -369,12 +462,15 @@ static void render(double now) {
     draw_ui_contents();
   }
 
-  double cycle = fmod(now - g_start_time, SWEEP_SECONDS);
-  if (cycle < 0.0) cycle += SWEEP_SECONDS;
-  double frac = cycle / SWEEP_SECONDS;
-  int bx = (int)lround((double)BALL_MIN_X + frac * (double)(BALL_MAX_X - BALL_MIN_X));
-  draw_filled_circle(bx, BALL_Y, BALL_OUTER_R, COL_BALL_OUTER);
-  draw_filled_circle(bx, BALL_Y, BALL_INNER_R, COL_BALL_INNER);
+  const SDL_Color green = g_phase == LIGHT_GREEN ? COL_GREEN_ON : COL_GREEN_OFF;
+  const SDL_Color yellow = g_phase == LIGHT_YELLOW ? COL_YELLOW_ON : COL_YELLOW_OFF;
+  const SDL_Color red = g_phase == LIGHT_RED ? COL_RED_ON : COL_RED_OFF;
+  draw_filled_circle(LAMP_GREEN_X, LAMP_Y, LAMP_R + 2, COL_BORDER);
+  draw_filled_circle(LAMP_GREEN_X, LAMP_Y, LAMP_R, green);
+  draw_filled_circle(LAMP_YELLOW_X, LAMP_Y, LAMP_R + 2, COL_BORDER);
+  draw_filled_circle(LAMP_YELLOW_X, LAMP_Y, LAMP_R, yellow);
+  draw_filled_circle(LAMP_RED_X, LAMP_Y, LAMP_R + 2, COL_BORDER);
+  draw_filled_circle(LAMP_RED_X, LAMP_Y, LAMP_R, red);
 
   SDL_RenderPresent(g_renderer);
 }
@@ -469,16 +565,21 @@ static void close_controller_if_instance(SDL_JoystickID instance) {
 
 static void record_press(const char *source, const char *button) {
   double t = mono_now();
-  double rel = (t - g_center0) / SWEEP_SECONDS;
-  long k = lround(rel);
-  if (k < 0) k = 0;
-  double crossing = g_center0 + (double)k * SWEEP_SECONDS;
-  double lag_ms = (t - crossing) * 1000.0;
-
-  if (lag_ms < IGNORE_EARLY_MS) {
-    log_line("ignored %s button=%s: %.1fms before center crossing (press closer to the mark)",
-             source, button, -lag_ms);
+  advance_light(t);
+  if (g_phase != LIGHT_RED) {
+    log_line("ignored %s button=%s: light is %s (wait for red)", source, button,
+             phase_name(g_phase));
     return;
+  }
+  if (g_red_responded) {
+    log_line("ignored %s button=%s: already recorded for this red light", source, button);
+    return;
+  }
+
+  double lag_ms = (t - g_red_start) * 1000.0;
+  g_red_responded = true;
+  if (g_phase_end > t + RED_AFTER_PRESS) {
+    g_phase_end = t + RED_AFTER_PRESS;
   }
 
   g_sample_count++;
@@ -662,11 +763,12 @@ int main(int argc, char **argv) {
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
     open_controller(i);
   }
-  log_line("ready: sweep=%.1fs controllers=%d", SWEEP_SECONDS, g_controller_count);
+  log_line("ready: green=%.1f-%.1fs yellow=%.1f-%.1fs red=%.1fs controllers=%d", GREEN_MIN,
+           GREEN_MAX, YELLOW_MIN, YELLOW_MAX, RED_HOLD, g_controller_count);
 
+  seed_rng();
   g_ui_dirty = true;
-  g_start_time = mono_now();
-  g_center0 = g_start_time + SWEEP_SECONDS * 0.5;
+  enter_light_phase(LIGHT_GREEN, mono_now());
 
   while (g_running) {
     double frame_start = mono_now();
