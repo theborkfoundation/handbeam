@@ -13,4 +13,4 @@ agent-arm64:
 	cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o ../dist/handbeam-agent-arm64 ./cmd/handbeam-agent
 
 web:
-	cd web && npm ci && npm run build
+	cd web && bun install --frozen-lockfile && bun run build

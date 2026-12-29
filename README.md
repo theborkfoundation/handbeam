@@ -132,9 +132,9 @@ and touchscreen to be created.
 
 ```sh
 cd web
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # dist/
+bun install
+bun run dev      # http://localhost:5173
+bun run build    # dist/
 ```
 
 ### Features
@@ -181,8 +181,9 @@ Use `wss://your-host/ws` as the server URL in the viewer and the same PSK as
 
 ### GitHub Pages
 
-The workflow in `.github/workflows/pages.yml` runs `npm ci && npm run build` in
-`web/` and publishes `web/dist` with GitHub Pages. In the repository settings,
+The workflow in `.github/workflows/pages.yml` runs
+`bun install --frozen-lockfile && bun run build` in `web/` and publishes
+`web/dist` with GitHub Pages. In the repository settings,
 set **Pages → Build and deployment → Source** to **GitHub Actions**. The Vite
 `base` is `./`, so project-page URLs work without configuration.
 
