@@ -40,18 +40,24 @@ handbeam-agent (single Go binary, plain HTTP/WS on 127.0.0.1:8480)
 ### Build
 
 ```sh
+# from the repository root
+make agent          # host arch -> dist/handbeam-agent-<arch>
+make agent-arm64    # cross-compile for aarch64 -> dist/handbeam-agent-arm64
+
+# equivalent manual builds
 cd agent
-go build -o ../dist/handbeam-agent ./cmd/handbeam-agent
+CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" \
+  -o ../dist/handbeam-agent-"$(go env GOARCH)" ./cmd/handbeam-agent
 
 # cross-compile for an aarch64 Linux handheld
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-  go build -trimpath -ldflags "-s -w" -o ../dist/handbeam-agent ./cmd/handbeam-agent
+  go build -trimpath -ldflags "-s -w" -o ../dist/handbeam-agent-arm64 ./cmd/handbeam-agent
 ```
 
 ### Run
 
 ```sh
-./dist/handbeam-agent --listen 127.0.0.1:8480 --psk change-me \
+./dist/handbeam-agent-$(go env GOARCH) --listen 127.0.0.1:8480 --psk change-me \
   --source wlroots --wayland-display wayland-0
 ```
 
@@ -59,7 +65,7 @@ For example, against the kit's sway VNC kiosk on a Linux host:
 
 ```sh
 XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-kiosk \
-  ./dist/handbeam-agent --listen 127.0.0.1:8480 --psk test \
+  ./dist/handbeam-agent-$(go env GOARCH) --listen 127.0.0.1:8480 --psk test \
   --source wlroots --wayland-display wayland-kiosk --fps 10 \
   --audio-source command \
   --audio-command 'ffmpeg -hide_banner -loglevel error -re -f lavfi -i sine=frequency=440:sample_rate=48000 -ac 2 -f s16le -ar 48000 pipe:1'
