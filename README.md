@@ -12,7 +12,7 @@ iPhone Safari PWA / desktop browser
    ▼
 handbeam-agent (single Go binary, plain HTTP/WS on 127.0.0.1:8480)
    ├── video: wlroots screencopy (native Wayland client) ──┐
-   │          kmsdrm (ffmpeg kmsgrab) ─────────────────────┼─► H.264 (ffmpeg) ─┐
+   │          kmsdrm (direct DRM planes) ──────────────────┼─► H.264 (ffmpeg) ─┐
    │          test pattern (lavfi) ─────────────────────────┘                    ├─► fragmented MP4 over WebSocket
    ├── audio: auto / pulse / pipewire / alsa / command / off ─► AAC-LC (ffmpeg) ┘
    ├── /dev/uinput: Xbox 360-compatible gamepad
@@ -83,7 +83,7 @@ and touchscreen to be created.
 | `--source` | `wlroots` | `wlroots`, `kmsdrm` or `test` |
 | `--wayland-display` | `$WAYLAND_DISPLAY` or `wayland-0` | Wayland socket name/path for `wlroots` |
 | `--wayland-output` | first output | wlroots output name |
-| `--kms-device` | `/dev/dri/card0` | DRM device for `kmsdrm` (via ffmpeg `kmsgrab`) |
+| `--kms-device` | `/dev/dri/card0` | DRM device for `kmsdrm` (direct plane read) |
 | `--fps` | `10` | capture frame rate, 1–30 |
 | `--width` / `--height` | native | optional output scaling |
 | `--bitrate` | `1500k` | video bitrate |
@@ -100,9 +100,9 @@ and touchscreen to be created.
   another wlroots compositor without external screenshot helpers, supports
   selecting an output, and converts frames to rawvideo for ffmpeg. Frames are
   paced in the agent at `--fps`.
-- **`kmsdrm`** — wraps ffmpeg's `kmsgrab` demuxer on `--kms-device`, downloads
-  the DRM framebuffer via `hwdownload`, and encodes H.264. Nothing is assumed
-  about a particular handheld or kernel.
+- **`kmsdrm`** — reads the active DRM plane and framebuffer directly in Go
+  (`GETPLANE`/`GETFB`/`PRIME_HANDLE_TO_FD`), copies BGRA frames to rawvideo for
+  ffmpeg, and feeds H.264.
 - **`test`** — ffmpeg `testsrc2` pattern for development without a compositor.
 
 ### Audio sources

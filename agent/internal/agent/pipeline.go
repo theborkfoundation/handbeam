@@ -141,13 +141,21 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 			"-i", "pipe:0",
 		}
 	case "kmsdrm":
-		vinput = []string{
-			"-f", "kmsgrab",
-			"-device", cfg.KMSDevice,
-			"-framerate", strconv.Itoa(cfg.FPS),
-			"-i", "-",
+		src, err := NewDRMSource(cfg)
+		if err != nil {
+			return fmt.Errorf("capture setup: %w", err)
 		}
-		vfilter = append(vfilter, "hwdownload,format=bgr0")
+		frameSrc = src
+		info := src.Info()
+		vinput = []string{
+			"-probesize", "32",
+			"-analyzeduration", "0",
+			"-f", "rawvideo",
+			"-pix_fmt", info.PixFmt,
+			"-s", fmt.Sprintf("%dx%d", info.Width, info.Height),
+			"-r", strconv.Itoa(cfg.FPS),
+			"-i", "pipe:0",
+		}
 	case "test":
 		w, h := 640, 480
 		if cfg.Width > 0 && cfg.Height > 0 {
@@ -190,6 +198,7 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 	}
 	gop := cfg.FPS
 	args = append(args,
+		"-r", strconv.Itoa(cfg.FPS),
 		"-g", strconv.Itoa(gop),
 		"-keyint_min", strconv.Itoa(gop),
 		"-sc_threshold", "0",
@@ -331,6 +340,9 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 		return nil
 	}
 	if streamErr != nil {
+		if detail := stderr.String(); detail != "" {
+			return fmt.Errorf("%w: %s", streamErr, detail)
+		}
 		return streamErr
 	}
 	if waitErr != nil {

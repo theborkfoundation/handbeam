@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 type VideoMetadata struct {
@@ -34,12 +35,18 @@ type StreamMetadata struct {
 }
 
 type mp4Info struct {
-	videoCodec string
-	width      int
-	height     int
+	videoCodec   string
+	width        int
+	height       int
+	videoTrackID uint32
 }
 
-const maxBoxSize = 64 * 1024 * 1024
+const (
+	maxBoxSize         = 64 * 1024 * 1024
+	videoStallWindow   = 5 * time.Second
+	streamIdleWindow   = 5 * time.Second
+	streamStartTimeout = 15 * time.Second
+)
 
 func validBoxType(b []byte) bool {
 	for _, c := range b {
@@ -180,7 +187,69 @@ func parseMP4Info(init []byte, withAudio bool) (mp4Info, error) {
 	if withAudio && !bytes.Contains(init, []byte("mp4a")) {
 		return info, errors.New("MP4 init segment has no mp4a/AAC track")
 	}
+	info.videoTrackID = parseVideoTrackID(moov)
 	return info, nil
+}
+
+func parseVideoTrackID(moov []byte) uint32 {
+	var videoID uint32
+	_ = iterBoxes(moov, func(typ string, payload []byte) error {
+		if typ != "trak" {
+			return nil
+		}
+		var trackID uint32
+		var video bool
+		_ = iterBoxes(payload, func(child string, childPayload []byte) error {
+			switch child {
+			case "tkhd":
+				if len(childPayload) < 4 {
+					return nil
+				}
+				offset := 4 + 8
+				if childPayload[0] == 1 {
+					offset = 4 + 16
+				}
+				if len(childPayload) >= offset+4 {
+					trackID = binary.BigEndian.Uint32(childPayload[offset : offset+4])
+				}
+			case "mdia":
+				_ = iterBoxes(childPayload, func(mdiaChild string, mdiaPayload []byte) error {
+					if mdiaChild == "hdlr" && len(mdiaPayload) >= 12 &&
+						string(mdiaPayload[8:12]) == "vide" {
+						video = true
+					}
+					return nil
+				})
+			}
+			return nil
+		})
+		if video && trackID != 0 && videoID == 0 {
+			videoID = trackID
+		}
+		return nil
+	})
+	return videoID
+}
+
+func moofHasTrack(moof []byte, trackID uint32) bool {
+	if trackID == 0 || len(moof) < 8 || string(moof[4:8]) != "moof" {
+		return false
+	}
+	found := false
+	_ = iterBoxes(moof[8:], func(typ string, payload []byte) error {
+		if typ != "traf" {
+			return nil
+		}
+		return iterBoxes(payload, func(trafChild string, tfhd []byte) error {
+			if trafChild == "tfhd" && len(tfhd) >= 8 {
+				if binary.BigEndian.Uint32(tfhd[4:8]) == trackID {
+					found = true
+				}
+			}
+			return nil
+		})
+	})
+	return found
 }
 
 func streamMP4(
@@ -193,11 +262,73 @@ func streamMP4(
 	onFragment func([]byte),
 ) error {
 	reader := bufio.NewReaderSize(r, 64*1024)
+	type boxResult struct {
+		typ string
+		raw []byte
+		err error
+	}
+	boxes := make(chan boxResult)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			typ, raw, err := readBox(reader)
+			select {
+			case boxes <- boxResult{typ: typ, raw: raw, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	idleWindow := streamStartTimeout
+	idle := time.NewTimer(idleWindow)
+	defer idle.Stop()
+	resetIdle := func(window time.Duration) {
+		idleWindow = window
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		idle.Reset(window)
+	}
+
 	var initBuf bytes.Buffer
 	initDone := false
 	var frag []byte
+	var fragHasVideo bool
+	var videoTrackID uint32
+	var lastVideo time.Time
+
+	emitFragment := func(data []byte, hasVideo bool) error {
+		onFragment(data)
+		if hasVideo {
+			lastVideo = time.Now()
+		} else if videoTrackID != 0 && !lastVideo.IsZero() &&
+			time.Since(lastVideo) > videoStallWindow {
+			return fmt.Errorf("video stream stalled for %s", videoStallWindow)
+		}
+		return nil
+	}
+
 	for {
-		typ, raw, err := readBox(reader)
+		var result boxResult
+		select {
+		case res, ok := <-boxes:
+			if !ok {
+				return nil
+			}
+			result = res
+		case <-idle.C:
+			return fmt.Errorf("stream stalled: no output for %s", idleWindow)
+		}
+		resetIdle(streamIdleWindow)
+		typ, raw, err := result.typ, result.raw, result.err
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				return nil
@@ -210,6 +341,7 @@ func streamMP4(
 				if err != nil {
 					return err
 				}
+				videoTrackID = info.videoTrackID
 				audioCodec := ""
 				mime := fmt.Sprintf("video/mp4; codecs=%q", info.videoCodec)
 				meta := StreamMetadata{
@@ -235,9 +367,11 @@ func streamMP4(
 					meta.Audio.SampleRate = 48000
 					meta.Audio.Channels = 2
 				}
+				lastVideo = time.Now()
 				onReady(meta, initBuf.Bytes())
 				initDone = true
 				frag = append(frag, raw...)
+				fragHasVideo = moofHasTrack(raw, videoTrackID)
 				continue
 			}
 			initBuf.Write(raw)
@@ -247,17 +381,23 @@ func streamMP4(
 		switch typ {
 		case "moof":
 			if len(frag) > 0 {
-				onFragment(frag)
+				if err := emitFragment(frag, fragHasVideo); err != nil {
+					return err
+				}
 				frag = nil
 			}
 			frag = append(frag, raw...)
+			fragHasVideo = moofHasTrack(raw, videoTrackID)
 		case "mdat":
 			if len(frag) == 0 {
 				continue
 			}
 			frag = append(frag, raw...)
-			onFragment(frag)
+			if err := emitFragment(frag, fragHasVideo); err != nil {
+				return err
+			}
 			frag = nil
+			fragHasVideo = false
 		}
 	}
 }
