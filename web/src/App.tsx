@@ -185,6 +185,7 @@ export default function App() {
 
   return (
     <div className="safe-top flex min-h-dvh flex-col bg-neutral-950 text-neutral-100">
+      <title>Handbeam</title>
       <header className="h-[53px] border-b border-neutral-800">
         <div className="page-x mx-auto flex h-full w-full max-w-3xl items-center justify-between">
           <Link to="/" className="text-sm font-semibold tracking-tight text-white">

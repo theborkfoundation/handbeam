@@ -3,6 +3,7 @@ const codeClass = 'rounded bg-neutral-900 px-1 py-0.5 font-mono text-xs text-neu
 export function HelpPage() {
   return (
     <div className="space-y-10">
+      <title>Help - Handbeam</title>
       <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Help</h1>
 
       <section className="space-y-3 border-t border-neutral-800 pt-6">

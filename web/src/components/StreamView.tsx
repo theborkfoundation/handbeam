@@ -194,6 +194,7 @@ export function StreamView({ server, onBack }: StreamViewProps) {
 
   return (
     <div className="safe-top flex h-dvh w-full flex-col overflow-hidden bg-neutral-950 text-neutral-100">
+      <title>{`${server.name} - Handbeam`}</title>
       <header className="header-x relative z-30 flex h-[53px] shrink-0 items-center gap-2 border-b border-neutral-800 bg-neutral-950/95">
         <button
           type="button"
