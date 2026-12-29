@@ -23,6 +23,7 @@ const (
 	drmIoctlGetFB             = 0xc01c64ad
 	drmIoctlPrimeHandleToFD   = 0xc00c642d
 	drmIoctlSetClientCap      = 0x4010640d
+	drmIoctlDropMaster        = 0x641f
 
 	drmClientCapUniversalPlanes = 2
 )
@@ -79,9 +80,23 @@ func drmIoctl(fd int, req uint64, arg unsafe.Pointer) error {
 	}
 }
 
+func openDRM(device string) (int, error) {
+	fd, err := unix.Open(device, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	// Opening a primary node when no DRM master exists makes this fd the
+	// master. Capture is read-only and must never hold the master token away
+	// from EmulationStation, the loading image, or RetroArch.
+	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(drmIoctlDropMaster), 0)
+	cap := drmSetClientCap{capability: drmClientCapUniversalPlanes, value: 1}
+	_ = drmIoctl(fd, drmIoctlSetClientCap, unsafe.Pointer(&cap))
+	return fd, nil
+}
+
 type drmSource struct {
 	mu      sync.Mutex
-	fd      int
+	device  string
 	planeID uint32
 	width   int
 	height  int
@@ -129,17 +144,14 @@ func NewDRMSource(cfg *Config) (*drmSource, error) {
 	if device == "" {
 		device = "/dev/dri/card0"
 	}
-	fd, err := unix.Open(device, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	fd, err := openDRM(device)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", device, err)
 	}
+	defer unix.Close(fd)
 	fail := func(err error) (*drmSource, error) {
-		_ = unix.Close(fd)
 		return nil, err
 	}
-
-	cap := drmSetClientCap{capability: drmClientCapUniversalPlanes, value: 1}
-	_ = drmIoctl(fd, drmIoctlSetClientCap, unsafe.Pointer(&cap))
 
 	planeID, err := drmFindActivePlane(fd)
 	if err != nil {
@@ -158,7 +170,7 @@ func NewDRMSource(cfg *Config) (*drmSource, error) {
 	}
 
 	return &drmSource{
-		fd:      fd,
+		device:  device,
 		planeID: planeID,
 		width:   int(fb.width),
 		height:  int(fb.height),
@@ -185,15 +197,25 @@ func (s *drmSource) NextFrame(ctx context.Context) ([]byte, error) {
 		return nil, errors.New("drm source closed")
 	}
 
+	// Open and close the DRM node around every frame. When no other DRM
+	// client is present during a KMSDRM handover, closing our client lets
+	// the kernel run its last-close restore so the connector stays bound to
+	// an encoder before RetroArch initializes.
+	fd, err := openDRM(s.device)
+	if err != nil {
+		return s.frame, nil
+	}
+	defer unix.Close(fd)
+
 	plane := drmModeGetPlane{planeID: s.planeID}
-	if err := drmIoctl(s.fd, drmIoctlGetPlane, unsafe.Pointer(&plane)); err != nil {
+	if err := drmIoctl(fd, drmIoctlGetPlane, unsafe.Pointer(&plane)); err != nil {
 		return s.frame, nil
 	}
 	if plane.fbID == 0 || plane.crtcID == 0 {
 		return s.frame, nil
 	}
 	fb := drmModeFBCmd{fbID: plane.fbID}
-	if err := drmIoctl(s.fd, drmIoctlGetFB, unsafe.Pointer(&fb)); err != nil {
+	if err := drmIoctl(fd, drmIoctlGetFB, unsafe.Pointer(&fb)); err != nil {
 		return s.frame, nil
 	}
 	if int(fb.width) != s.width || int(fb.height) != s.height ||
@@ -201,17 +223,17 @@ func (s *drmSource) NextFrame(ctx context.Context) ([]byte, error) {
 		return s.frame, nil
 	}
 	prime := drmPrimeHandle{handle: fb.handle}
-	if err := drmIoctl(s.fd, drmIoctlPrimeHandleToFD, unsafe.Pointer(&prime)); err != nil || prime.fd < 0 {
+	if err := drmIoctl(fd, drmIoctlPrimeHandleToFD, unsafe.Pointer(&prime)); err != nil || prime.fd < 0 {
 		if prime.fd >= 0 {
 			_ = unix.Close(int(prime.fd))
 		}
 		return s.frame, nil
 	}
-	fd := int(prime.fd)
+	dmaFD := int(prime.fd)
 	size := int(fb.height * fb.pitch)
-	data, err := unix.Mmap(fd, 0, size, unix.PROT_READ, unix.MAP_SHARED)
+	data, err := unix.Mmap(dmaFD, 0, size, unix.PROT_READ, unix.MAP_SHARED)
 	if err != nil {
-		_ = unix.Close(fd)
+		_ = unix.Close(dmaFD)
 		return s.frame, nil
 	}
 	for y := 0; y < s.height; y++ {
@@ -220,16 +242,13 @@ func (s *drmSource) NextFrame(ctx context.Context) ([]byte, error) {
 		copy(dst, src)
 	}
 	_ = unix.Munmap(data)
-	_ = unix.Close(fd)
+	_ = unix.Close(dmaFD)
 	return s.frame, nil
 }
 
 func (s *drmSource) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.closed = true
-		_ = unix.Close(s.fd)
-	}
+	s.closed = true
 	return nil
 }
