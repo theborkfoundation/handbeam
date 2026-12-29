@@ -65,7 +65,7 @@ function statusLabel(status: StreamStatus): string {
     case 'authenticating':
       return 'Authenticating'
     case 'starting':
-      return 'Starting stream'
+      return 'Starting'
     case 'streaming':
       return 'Live'
     case 'reconnecting':
@@ -166,77 +166,73 @@ export function StreamView({ server, onBack }: StreamViewProps) {
 
   const statusColor =
     stream.status === 'streaming'
-      ? 'bg-emerald-400'
+      ? 'text-neutral-300'
       : stream.status === 'error'
-        ? 'bg-rose-400'
-        : 'bg-amber-300'
+        ? 'text-rose-400'
+        : 'text-neutral-500'
+
+  const iconButton = (active: boolean) =>
+    `flex h-9 w-9 items-center justify-center rounded-md transition active:scale-95 ${
+      active
+        ? 'bg-neutral-800 text-white'
+        : 'text-neutral-500 hover:bg-neutral-900 hover:text-neutral-200'
+    }`
 
   return (
-    <div className="safe-top flex h-dvh w-full flex-col overflow-hidden bg-[#07090d] text-slate-100">
-      <header className="header-x relative z-30 flex shrink-0 items-center gap-2 border-b border-white/10 bg-[#0b0e15]/95 py-2 backdrop-blur">
+    <div className="safe-top flex h-dvh w-full flex-col overflow-hidden bg-neutral-950 text-neutral-100">
+      <header className="header-x relative z-30 flex shrink-0 items-center gap-2 border-b border-neutral-800 bg-neutral-950/95 py-2">
         <button
           type="button"
           aria-label="Back to servers"
           onClick={handleBack}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-200 transition hover:bg-white/10 active:scale-95"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-900 hover:text-white active:scale-95"
         >
-          <ArrowLeft size={20} />
+          <ArrowLeft size={18} />
         </button>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-semibold">{server.name}</span>
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-300">
-              <span className={`h-1.5 w-1.5 rounded-full ${statusColor}`} />
+            <span className="truncate text-sm font-medium text-white">{server.name}</span>
+            <span
+              className={`shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] ${statusColor}`}
+            >
               {statusLabel(stream.status)}
             </span>
           </div>
-          <div className="truncate text-[11px] text-slate-400">
+          <div className="truncate font-mono text-[11px] text-neutral-500">
             {metadata
-              ? `${metadata.video.width}×${metadata.video.height} · ${metadata.video.source} · ${metadata.video.fps} fps${metadata.audio.enabled ? ' · audio' : ''}`
+              ? `${metadata.video.width}×${metadata.video.height}, ${metadata.video.fps} fps${metadata.audio.enabled ? ', audio' : ''}`
               : server.url.replace(/^wss?:\/\//, '')}
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             aria-label={touchMode ? 'Disable touch forwarding' : 'Enable touch forwarding'}
             title="Touch forwarding"
             onClick={() => setTouchMode((value) => !value)}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition active:scale-95 ${
-              touchMode
-                ? 'border-cyan-300/40 bg-cyan-400/15 text-cyan-200'
-                : 'border-white/10 bg-white/5 text-slate-400'
-            }`}
+            className={iconButton(touchMode)}
           >
-            <Hand size={18} />
+            <Hand size={17} />
           </button>
           <button
             type="button"
             aria-label={showControls ? 'Hide on-screen gamepad' : 'Show on-screen gamepad'}
             title="On-screen gamepad"
             onClick={() => setShowControls((value) => !value)}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition active:scale-95 ${
-              showControls
-                ? 'border-cyan-300/40 bg-cyan-400/15 text-cyan-200'
-                : 'border-white/10 bg-white/5 text-slate-400'
-            }`}
+            className={iconButton(showControls)}
           >
-            <Gamepad2 size={19} />
+            <Gamepad2 size={18} />
           </button>
           <button
             type="button"
             aria-label={stream.muted ? 'Enable sound' : 'Mute sound'}
             title={stream.muted ? 'Enable sound' : 'Mute sound'}
             onClick={stream.toggleMute}
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border transition active:scale-95 ${
-              stream.muted
-                ? 'border-white/10 bg-white/5 text-slate-300'
-                : 'border-emerald-300/40 bg-emerald-400/15 text-emerald-200'
-            }`}
+            className={iconButton(!stream.muted)}
           >
-            {stream.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            {stream.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </button>
         </div>
       </header>
@@ -259,45 +255,43 @@ export function StreamView({ server, onBack }: StreamViewProps) {
           />
         )}
 
-        {streaming && (
-          <GamepadOverlay send={stream.send} visible={showControls} />
-        )}
+        {streaming && <GamepadOverlay send={stream.send} visible={showControls} />}
 
         {isBusy && !streaming && (
-          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/70 px-6 text-center backdrop-blur-sm">
-            <LoaderCircle className="animate-spin text-cyan-300" size={30} />
-            <div className="text-sm font-medium text-slate-200">{statusLabel(stream.status)}…</div>
-            <div className="max-w-xs text-xs text-slate-400">
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
+            <LoaderCircle className="animate-spin text-neutral-400" size={26} />
+            <div className="text-sm text-neutral-200">{statusLabel(stream.status)}…</div>
+            <div className="max-w-xs text-xs text-neutral-500">
               {stream.status === 'reconnecting'
-                ? 'Connection lost. Trying to reconnect to the agent.'
+                ? 'Connection lost. Trying to reconnect.'
                 : 'Connecting to the Handbeam agent.'}
             </div>
           </div>
         )}
 
         {stream.status === 'error' && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/80 px-5 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-2xl border border-rose-400/25 bg-slate-950/90 p-5 shadow-2xl">
-              <div className="mb-2 flex items-center gap-2 text-rose-300">
-                <AlertTriangle size={18} />
-                <span className="text-sm font-semibold">Connection problem</span>
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/80 px-5">
+            <div className="w-full max-w-sm rounded-lg border border-neutral-800 bg-neutral-950 p-5">
+              <div className="mb-2 flex items-center gap-2 text-neutral-100">
+                <AlertTriangle size={16} className="text-neutral-400" />
+                <span className="text-sm font-medium">Connection problem</span>
               </div>
-              <p className="break-words text-xs leading-relaxed text-slate-300">
+              <p className="break-words text-xs leading-relaxed text-neutral-400">
                 {stream.error || 'The stream stopped unexpectedly.'}
               </p>
               <div className="mt-4 flex gap-2">
                 <button
                   type="button"
                   onClick={stream.retry}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-3 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 active:scale-[0.98]"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-white px-3 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98]"
                 >
-                  <RefreshCw size={16} />
+                  <RefreshCw size={14} />
                   Retry
                 </button>
                 <button
                   type="button"
                   onClick={handleBack}
-                  className="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-white/10"
+                  className="rounded-md border border-neutral-800 px-3.5 py-2 text-sm text-neutral-300 transition hover:bg-neutral-900 hover:text-white"
                 >
                   Servers
                 </button>
@@ -310,12 +304,12 @@ export function StreamView({ server, onBack }: StreamViewProps) {
           <button
             type="button"
             onClick={stream.enableSound}
-            className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/55 text-white backdrop-blur-[2px]"
+            className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/60 text-white"
           >
-            <span className="flex h-16 w-16 items-center justify-center rounded-full border border-white/25 bg-white/10 shadow-xl">
-              <Play size={26} className="ml-1" />
+            <span className="flex h-14 w-14 items-center justify-center rounded-full border border-white/25 bg-white/10">
+              <Play size={22} className="ml-0.5" fill="currentColor" />
             </span>
-            <span className="text-shadow text-sm font-medium">Tap to start playback</span>
+            <span className="text-sm font-medium">Tap to start playback</span>
           </button>
         )}
 
@@ -323,9 +317,9 @@ export function StreamView({ server, onBack }: StreamViewProps) {
           <button
             type="button"
             onClick={stream.enableSound}
-            className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/20 bg-slate-950/75 px-4 py-2 text-xs font-medium text-slate-100 shadow-xl backdrop-blur transition hover:bg-slate-900 active:scale-95"
+            className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900/90 px-3.5 py-1.5 text-xs text-neutral-200 backdrop-blur transition hover:bg-neutral-800 active:scale-95"
           >
-            <Volume2 size={15} className="text-cyan-300" />
+            <Volume2 size={13} />
             {metadata?.audio.enabled ? 'Tap for sound' : 'Muted'}
           </button>
         )}

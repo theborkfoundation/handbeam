@@ -108,10 +108,10 @@ export function TouchLayer({ stageRef, videoRef, enabled, send }: TouchLayerProp
     >
       {indicator && (
         <div
-          className="pointer-events-none absolute z-30 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-cyan-300/90 bg-cyan-300/20 shadow-[0_0_20px_rgba(34,211,238,0.5)]"
+          className="pointer-events-none absolute z-30 h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border border-neutral-200/70 bg-neutral-100/10"
           style={{ left: indicator.px, top: indicator.py }}
         >
-          <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-100" />
+          <div className="absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-neutral-100" />
         </div>
       )}
     </div>

@@ -34,7 +34,7 @@ function HoldButton({ label, ariaLabel, onDown, onUp, className = '', style, chi
       aria-label={ariaLabel}
       data-pressed={pressed}
       title={label}
-      className={`control-btn relative rounded-2xl border border-white/15 bg-slate-900/60 text-white shadow-lg active:bg-cyan-400/30 ${className}`}
+      className={`control-btn relative rounded-lg border border-neutral-700 bg-neutral-900/70 text-neutral-200 data-[pressed=true]:border-neutral-400 data-[pressed=true]:bg-white/15 ${className}`}
       style={style}
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
@@ -112,7 +112,7 @@ function Stick({ side, send }: { side: 'left' | 'right'; send: (message: StreamM
       aria-valuemin={-1}
       aria-valuemax={1}
       aria-valuenow={0}
-      className="no-touch relative h-20 w-20 rounded-full border border-white/20 bg-slate-900/55 shadow-inner backdrop-blur-sm sm:h-24 sm:w-24"
+      className="no-touch relative h-20 w-20 rounded-full border border-neutral-700 bg-neutral-900/60 sm:h-24 sm:w-24"
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault()
@@ -143,7 +143,7 @@ function Stick({ side, send }: { side: 'left' | 'right'; send: (message: StreamM
       }}
     >
       <div
-        className="pointer-events-none absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-200/40 bg-cyan-300/25 shadow-[0_0_16px_rgba(34,211,238,0.25)] sm:h-10 sm:w-10"
+        className="pointer-events-none absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border border-neutral-400/60 bg-neutral-200/20 sm:h-10 sm:w-10"
         style={{
           left: `calc(50% + ${pos.x * 31}%)`,
           top: `calc(50% + ${pos.y * 31}%)`,
@@ -180,40 +180,40 @@ function DPad({ send }: { send: (message: StreamMessage) => void }) {
   }
 
   return (
-    <div className="grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 rounded-3xl bg-slate-900/35 p-1 backdrop-blur-sm">
+    <div className="grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 rounded-2xl border border-neutral-800 bg-neutral-950/45 p-1">
       {dpadDirections.map(({ dir, label, className, glyph }) => (
         <HoldButton
           key={dir}
           label={label}
           ariaLabel={label}
-          className={`${className} rounded-xl text-sm font-bold text-white/85`}
+          className={`${className} rounded-md text-sm font-semibold text-neutral-300`}
           onDown={() => press(dir, true)}
           onUp={() => press(dir, false)}
         >
           {glyph}
         </HoldButton>
       ))}
-      <div className="col-start-2 row-start-2 rounded-full bg-white/10" />
+      <div className="col-start-2 row-start-2 rounded-full bg-neutral-700/50" />
     </div>
   )
 }
 
 const faceButtons = [
-  { name: 'BTN_NORTH', label: 'Y', pos: 'col-start-2 row-start-1', color: 'border-amber-300/50 bg-amber-400/20 text-amber-100' },
-  { name: 'BTN_WEST', label: 'X', pos: 'col-start-1 row-start-2', color: 'border-sky-300/50 bg-sky-400/20 text-sky-100' },
-  { name: 'BTN_EAST', label: 'B', pos: 'col-start-3 row-start-2', color: 'border-rose-300/50 bg-rose-400/20 text-rose-100' },
-  { name: 'BTN_SOUTH', label: 'A', pos: 'col-start-2 row-start-3', color: 'border-emerald-300/50 bg-emerald-400/20 text-emerald-100' },
+  { name: 'BTN_NORTH', label: 'Y', pos: 'col-start-2 row-start-1' },
+  { name: 'BTN_WEST', label: 'X', pos: 'col-start-1 row-start-2' },
+  { name: 'BTN_EAST', label: 'B', pos: 'col-start-3 row-start-2' },
+  { name: 'BTN_SOUTH', label: 'A', pos: 'col-start-2 row-start-3' },
 ] as const
 
 function FaceButtons({ send }: { send: (message: StreamMessage) => void }) {
   return (
     <div className="grid h-28 w-28 grid-cols-3 grid-rows-3 gap-1 sm:h-32 sm:w-32 sm:gap-1.5">
-      {faceButtons.map(({ name, label, pos, color }) => (
+      {faceButtons.map(({ name, label, pos }) => (
         <HoldButton
           key={name}
           label={label}
           ariaLabel={`${label} button`}
-          className={`${pos} rounded-full border text-base font-bold ${color}`}
+          className={`${pos} rounded-full text-sm font-semibold text-neutral-100`}
           onDown={() => send({ type: 'button', name, down: true })}
           onUp={() => send({ type: 'button', name, down: false })}
         >
@@ -227,7 +227,7 @@ function FaceButtons({ send }: { send: (message: StreamMessage) => void }) {
 export function GamepadOverlay({ send, visible }: GamepadOverlayProps) {
   if (!visible) return null
   const shoulderClass =
-    'h-8 min-w-10 px-2.5 rounded-xl text-[10px] font-semibold tracking-wide text-white/80 sm:h-9 sm:min-w-12 sm:px-3 sm:text-[11px]'
+    'h-8 min-w-10 rounded-md px-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-neutral-300 sm:h-9 sm:min-w-12 sm:px-3'
 
   return (
     <div
@@ -294,7 +294,7 @@ export function GamepadOverlay({ send, visible }: GamepadOverlayProps) {
             <HoldButton
               label="Select"
               ariaLabel="Select button"
-              className="h-8 rounded-full px-2.5 text-[9px] font-semibold text-white/80 sm:h-9 sm:px-3 sm:text-[10px]"
+              className="h-8 rounded-full px-2.5 font-mono text-[9px] font-medium uppercase tracking-[0.06em] text-neutral-300 sm:h-9 sm:px-3"
               onDown={() => send({ type: 'button', name: 'BTN_SELECT', down: true })}
               onUp={() => send({ type: 'button', name: 'BTN_SELECT', down: false })}
             >
@@ -303,7 +303,7 @@ export function GamepadOverlay({ send, visible }: GamepadOverlayProps) {
             <HoldButton
               label="Start"
               ariaLabel="Start button"
-              className="h-8 rounded-full px-2.5 text-[9px] font-semibold text-white/80 sm:h-9 sm:px-3 sm:text-[10px]"
+              className="h-8 rounded-full px-2.5 font-mono text-[9px] font-medium uppercase tracking-[0.06em] text-neutral-300 sm:h-9 sm:px-3"
               onDown={() => send({ type: 'button', name: 'BTN_START', down: true })}
               onUp={() => send({ type: 'button', name: 'BTN_START', down: false })}
             >
@@ -313,7 +313,7 @@ export function GamepadOverlay({ send, visible }: GamepadOverlayProps) {
           <HoldButton
             label="Fn"
             ariaLabel="Guide button"
-            className="h-7 rounded-full px-3 text-[9px] font-semibold text-white/70 sm:h-8 sm:px-4 sm:text-[10px]"
+            className="h-7 rounded-full px-3 font-mono text-[9px] font-medium uppercase tracking-[0.06em] text-neutral-400 sm:h-8 sm:px-4"
             onDown={() => send({ type: 'button', name: 'BTN_MODE', down: true })}
             onUp={() => send({ type: 'button', name: 'BTN_MODE', down: false })}
           >

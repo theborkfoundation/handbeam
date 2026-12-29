@@ -1,16 +1,7 @@
-import {
-  Eye,
-  EyeOff,
-  Pencil,
-  Play,
-  Plus,
-  Radio,
-  Server,
-  ShieldCheck,
-  Trash2,
-  X,
-} from 'lucide-react'
+import { Eye, EyeOff, Pencil, Plus, Play, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Link, NavLink, Redirect, Route, Switch, useLocation } from 'react-router-dom'
+import { HelpPage } from './components/HelpPage'
 import { StreamView } from './components/StreamView'
 import {
   loadLastServerId,
@@ -28,26 +19,13 @@ interface Draft {
   psk: string
 }
 
-function BrandMark({ className = '' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id="hb-grad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#22d3ee" />
-          <stop offset="100%" stopColor="#3b82f6" />
-        </linearGradient>
-      </defs>
-      <rect x="4" y="4" width="56" height="56" rx="16" fill="#0f172a" stroke="url(#hb-grad)" strokeWidth="2.5" />
-      <rect x="14" y="20" width="36" height="22" rx="5" fill="none" stroke="url(#hb-grad)" strokeWidth="2.5" />
-      <circle cx="23" cy="31" r="2.6" fill="#22d3ee" />
-      <circle cx="31" cy="27" r="2.6" fill="#7dd3fc" />
-      <circle cx="39" cy="31" r="2.6" fill="#3b82f6" />
-      <path d="M24 48h16" stroke="url(#hb-grad)" strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
-  )
-}
+const inputClass =
+  'w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 outline-none transition placeholder:text-neutral-600 focus:border-neutral-600 focus:ring-1 focus:ring-neutral-700'
+
+const labelClass = 'mb-1.5 block font-mono text-[11px] uppercase tracking-[0.14em] text-neutral-500'
 
 export default function App() {
+  const location = useLocation()
   const [servers, setServers] = useState<ServerEntry[]>(() => loadServers())
   const [activeServer, setActiveServer] = useState<ServerEntry | null>(null)
   const [lastServerId, setLastServerId] = useState<string | null>(() => loadLastServerId())
@@ -96,7 +74,7 @@ export default function App() {
     try {
       normalizedUrl = normalizeServerUrl(draft.url)
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'Invalid server URL')
+      setFormError(error instanceof Error ? error.message : 'Invalid agent address')
       return
     }
     const psk = draft.psk
@@ -141,161 +119,163 @@ export default function App() {
   }
 
   return (
-    <div className="bg-grid relative min-h-dvh overflow-x-hidden bg-[#080b11] text-slate-100">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(34,211,238,0.14),transparent_65%)]" />
-
-      <div className="safe-top page-x relative mx-auto flex min-h-dvh w-full max-w-3xl flex-col pb-10">
-        <header className="flex items-center gap-3 pb-8 pt-7">
-          <BrandMark className="h-12 w-12 shrink-0 drop-shadow-[0_0_18px_rgba(34,211,238,0.3)]" />
-          <div className="min-w-0">
-            <h1 className="text-2xl font-bold tracking-tight text-white">Handbeam</h1>
-            <p className="text-sm text-slate-400">Remote screen, audio and controls for Linux handhelds</p>
-          </div>
-        </header>
-
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">Servers</h2>
-            <p className="text-xs text-slate-500">Connect through your reverse proxy with wss://</p>
-          </div>
-          <button
-            type="button"
-            onClick={openAdd}
-            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-cyan-400 px-3.5 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_8px_24px_rgba(34,211,238,0.25)] transition hover:bg-cyan-300 active:scale-95"
-          >
-            <Plus size={17} strokeWidth={2.5} />
-            Add server
-          </button>
-        </div>
-
-        {sortedServers.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center rounded-3xl border border-dashed border-white/15 bg-white/[0.025] px-6 py-16 text-center">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-400/10 text-cyan-200">
-              <Server size={28} />
-            </div>
-            <h3 className="text-base font-semibold text-slate-100">No servers configured</h3>
-            <p className="mt-1.5 max-w-xs text-sm leading-relaxed text-slate-400">
-              Add the WebSocket endpoint of a Handbeam agent. Each server entry stores its own
-              pre-shared key.
-            </p>
-            <button
-              type="button"
-              onClick={openAdd}
-              className="mt-5 flex items-center gap-2 rounded-xl border border-cyan-300/30 bg-cyan-400/10 px-4 py-2.5 text-sm font-medium text-cyan-200 transition hover:bg-cyan-400/20 active:scale-95"
+    <div className="safe-top flex min-h-dvh flex-col bg-neutral-950 text-neutral-100">
+      <header className="border-b border-neutral-800">
+        <div className="page-x mx-auto flex w-full max-w-3xl items-center justify-between py-4">
+          <Link to="/" className="text-sm font-semibold tracking-tight text-white">
+            Handbeam
+          </Link>
+          <nav className="flex items-center gap-5 text-sm">
+            <NavLink
+              to="/help"
+              className="text-neutral-400 transition hover:text-white"
+              activeClassName="text-white"
             >
-              <Plus size={16} />
-              Add your first server
-            </button>
-          </div>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {sortedServers.map((server) => (
-              <article
-                key={server.id}
-                className="group relative flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-900/60 p-4 shadow-xl backdrop-blur transition hover:border-cyan-300/30 hover:bg-slate-900/80"
-              >
-                {lastServerId === server.id && (
-                  <span className="absolute right-3 top-3 rounded-full border border-cyan-300/25 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-medium text-cyan-200">
-                    Last used
-                  </span>
-                )}
-                <div className="flex items-start gap-3 pr-16">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-gradient-to-br from-cyan-400/20 to-blue-500/10 text-cyan-200">
-                    <Radio size={20} />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="truncate text-base font-semibold text-white">{server.name}</h3>
-                    <p className="mt-0.5 truncate font-mono text-xs text-slate-400">
-                      {displayServerUrl(server.url)}
-                    </p>
-                  </div>
-                </div>
+              Help
+            </NavLink>
+          </nav>
+        </div>
+      </header>
 
-                <div className="mt-3 flex items-center gap-1.5 text-[11px] text-slate-500">
-                  <ShieldCheck size={13} />
-                  Pre-shared key saved
-                </div>
+      <main className="page-x mx-auto w-full max-w-3xl flex-1 py-12">
+        <Switch>
+          <Route exact path="/">
+            <div className="space-y-10">
+            <section className="space-y-3">
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Servers</h1>
+              <p className="max-w-xl text-neutral-400">
+                Saved Handbeam agents, reachable over wss:// through your reverse proxy.
+              </p>
+            </section>
 
-                <div className="mt-4 flex items-center gap-2">
+            {sortedServers.length === 0 ? (
+              <section className="rounded-lg border border-neutral-800 px-6 py-12 text-center">
+                <h2 className="text-base font-medium text-neutral-100">No servers yet</h2>
+                <p className="mx-auto mt-1.5 max-w-sm text-sm text-neutral-400">
+                  Add the address of a Handbeam agent to get started.
+                </p>
+                <button
+                  type="button"
+                  onClick={openAdd}
+                  className="mt-5 inline-flex items-center gap-1.5 rounded-md bg-white px-3.5 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98]"
+                >
+                  <Plus size={15} />
+                  Add server
+                </button>
+              </section>
+            ) : (
+              <section className="space-y-4">
+                <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+                  <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-neutral-500">
+                    Saved
+                  </h2>
                   <button
                     type="button"
-                    onClick={() => connect(server)}
-                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-3 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 active:scale-[0.98]"
+                    onClick={openAdd}
+                    className="flex items-center gap-1 text-sm text-neutral-400 transition hover:text-white"
                   >
-                    <Play size={16} fill="currentColor" />
-                    Connect
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Edit ${server.name}`}
-                    title="Edit"
-                    onClick={() => openEdit(server)}
-                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10 active:scale-95"
-                  >
-                    <Pencil size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${server.name}`}
-                    title="Delete"
-                    onClick={() => remove(server)}
-                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-400 transition hover:border-rose-400/30 hover:bg-rose-400/10 hover:text-rose-300 active:scale-95"
-                  >
-                    <Trash2 size={16} />
+                    <Plus size={14} />
+                    Add server
                   </button>
                 </div>
-              </article>
-            ))}
-          </div>
-        )}
 
-        <footer className="mt-auto pt-10 text-center text-[11px] leading-relaxed text-slate-600">
-          Install Handbeam as a PWA from your browser menu.
-          <br />
-          Agents sit behind a TLS reverse proxy; all connections use wss://.
-        </footer>
-      </div>
+                <ul className="divide-y divide-neutral-800 border-b border-neutral-800">
+                  {sortedServers.map((server) => (
+                    <li key={server.id} className="flex items-center justify-between gap-4 py-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="truncate text-sm font-medium text-neutral-100">
+                            {server.name}
+                          </h3>
+                          {lastServerId === server.id && (
+                            <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] text-neutral-600">
+                              last
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-xs text-neutral-500">
+                          {displayServerUrl(server.url)}
+                        </p>
+                      </div>
 
-      {modalOpen && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => connect(server)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 transition hover:border-neutral-500 hover:text-white active:scale-[0.98]"
+                        >
+                          <Play size={12} fill="currentColor" />
+                          Connect
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Edit ${server.name}`}
+                          title="Edit"
+                          onClick={() => openEdit(server)}
+                          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-neutral-200 active:scale-95"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${server.name}`}
+                          title="Delete"
+                          onClick={() => remove(server)}
+                          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-rose-400 active:scale-95"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            </div>
+          </Route>
+          <Route path="/help">
+            <HelpPage />
+          </Route>
+          <Redirect to="/" />
+        </Switch>
+      </main>
+
+      {location.pathname === '/' && modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) closeModal()
           }}
         >
-          <div className="sheet-bottom w-full max-w-md rounded-t-3xl border border-white/10 bg-[#0d1119] p-5 shadow-2xl sm:rounded-2xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">
+          <div className="sheet-bottom w-full max-w-md rounded-t-xl border border-neutral-800 bg-neutral-900 p-5 shadow-2xl sm:rounded-xl sm:p-6">
+            <div className="mb-5 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-white">
                 {editingId ? 'Edit server' : 'Add server'}
               </h2>
               <button
                 type="button"
                 aria-label="Close"
                 onClick={closeModal}
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10"
+                className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-200"
               >
-                <X size={17} />
+                <X size={16} />
               </button>
             </div>
 
             <div className="space-y-4">
               <label className="block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-slate-400">
-                  Name
-                </span>
+                <span className={labelClass}>Name</span>
                 <input
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  placeholder="R36S"
+                  placeholder="My handheld"
                   autoComplete="off"
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-400/20"
+                  className={inputClass}
                 />
               </label>
 
               <label className="block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-slate-400">
-                  WebSocket URL
-                </span>
+                <span className={labelClass}>Agent address</span>
                 <input
                   value={draft.url}
                   onChange={(e) => setDraft({ ...draft, url: e.target.value })}
@@ -304,17 +284,12 @@ export default function App() {
                   autoCorrect="off"
                   spellCheck={false}
                   inputMode="url"
-                  className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 font-mono text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-400/20"
+                  className={`${inputClass} font-mono`}
                 />
-                <span className="mt-1 block text-[11px] text-slate-500">
-                  https:// and http:// are converted to wss:// and ws://. A bare host gets /ws.
-                </span>
               </label>
 
               <label className="block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-slate-400">
-                  Pre-shared key
-                </span>
+                <span className={labelClass}>Pre-shared key</span>
                 <div className="relative">
                   <input
                     type={showKey ? 'text' : 'password'}
@@ -325,41 +300,41 @@ export default function App() {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    className="w-full rounded-xl border border-white/10 bg-slate-950/80 px-3.5 py-2.5 pr-11 font-mono text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-400/20"
+                    className={`${inputClass} pr-10 font-mono`}
                   />
                   <button
                     type="button"
                     aria-label={showKey ? 'Hide key' : 'Show key'}
                     onClick={() => setShowKey((value) => !value)}
-                    className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/5 hover:text-slate-200"
+                    className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-200"
                   >
-                    {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                    {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
                 </div>
               </label>
 
               {formError && (
-                <p className="rounded-xl border border-rose-400/25 bg-rose-400/10 px-3 py-2 text-xs text-rose-200">
+                <p className="rounded-md border border-rose-900/50 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
                   {formError}
                 </p>
               )}
             </div>
 
-            <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-              <button
-                type="button"
-                onClick={() => saveDraft(true)}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 active:scale-[0.98]"
-              >
-                <Play size={16} fill="currentColor" />
-                Save &amp; Connect
-              </button>
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
                 onClick={() => saveDraft(false)}
-                className="rounded-xl border border-white/15 bg-white/5 px-4 py-3 text-sm font-medium text-slate-200 transition hover:bg-white/10 active:scale-[0.98]"
+                className="rounded-md border border-neutral-800 px-4 py-2 text-sm text-neutral-300 transition hover:bg-neutral-800 hover:text-white active:scale-[0.98]"
               >
                 Save
+              </button>
+              <button
+                type="button"
+                onClick={() => saveDraft(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98]"
+              >
+                <Play size={13} fill="currentColor" />
+                Save &amp; Connect
               </button>
             </div>
           </div>
