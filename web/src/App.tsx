@@ -1,5 +1,5 @@
 import { Eye, EyeOff, Pencil, Plus, Play, Trash2, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -44,8 +44,10 @@ export default function App() {
   const [draft, setDraft] = useState<Draft>({ name: '', url: '', psk: '' })
   const [showKey, setShowKey] = useState(false)
   const [formError, setFormError] = useState('')
+  const dialogRef = useRef<HTMLFormElement>(null)
 
   const sortedServers = useMemo(() => servers, [servers])
+  const modalVisible = modalOpen && location.pathname === '/'
 
   const persist = (next: ServerEntry[]) => {
     setServers(next)
@@ -72,6 +74,57 @@ export default function App() {
     setModalOpen(false)
     setFormError('')
   }
+
+  useEffect(() => {
+    if (!modalVisible) return
+    const dialog = dialogRef.current
+    if (!dialog) return
+
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const focusableSelector =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    const getFocusable = () =>
+      Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+        (el) => el.getClientRects().length > 0,
+      )
+
+    const initialFocus = dialog.querySelector<HTMLInputElement>('input') ?? getFocusable()[0]
+    initialFocus?.focus()
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeModal()
+        return
+      }
+      if (event.key !== 'Tab') return
+
+      const focusable = getFocusable()
+      if (focusable.length === 0) {
+        event.preventDefault()
+        return
+      }
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      const active = document.activeElement
+
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus()
+    }
+  }, [modalVisible])
 
   const connect = (server: ServerEntry) => {
     setLastServerId(server.id)
@@ -252,16 +305,26 @@ export default function App() {
         </Switch>
       </main>
 
-      {location.pathname === '/' && modalOpen && (
+      {modalVisible && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) closeModal()
           }}
         >
-          <div className="sheet-bottom w-full max-w-md rounded-t-xl border border-neutral-800 bg-neutral-900 p-5 shadow-2xl sm:rounded-xl sm:p-6">
+          <form
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="server-form-title"
+            className="sheet-bottom w-full max-w-md rounded-t-xl border border-neutral-800 bg-neutral-900 p-5 shadow-2xl sm:rounded-xl sm:p-6"
+            onSubmit={(e) => {
+              e.preventDefault()
+              saveDraft(true)
+            }}
+          >
             <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">
+              <h2 id="server-form-title" className="text-base font-semibold text-white">
                 {editingId ? 'Edit server' : 'Add server'}
               </h2>
               <button
@@ -341,15 +404,14 @@ export default function App() {
                 Save
               </button>
               <button
-                type="button"
-                onClick={() => saveDraft(true)}
+                type="submit"
                 className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98]"
               >
                 <Play size={13} fill="currentColor" />
                 Save &amp; Connect
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>
