@@ -281,7 +281,12 @@ export function StreamView({ server, onBack }: StreamViewProps) {
         </div>
       </header>
 
-      <main ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden bg-black">
+      <main
+        ref={stageRef}
+        className={`relative min-h-0 flex-1 overflow-hidden bg-black ${
+          touchMode ? '' : 'cursor-none'
+        }`}
+      >
         <video
           ref={videoRef}
           className="h-full w-full bg-black object-contain"
