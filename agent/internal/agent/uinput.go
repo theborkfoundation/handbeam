@@ -41,6 +41,12 @@ const (
 	absHatX = 0x10 // ABS_HAT0X
 	absHatY = 0x11 // ABS_HAT0Y
 
+	absMtSlot       = 0x2f // ABS_MT_SLOT
+	absMtPositionX  = 0x35 // ABS_MT_POSITION_X
+	absMtPositionY  = 0x36 // ABS_MT_POSITION_Y
+	absMtTrackingID = 0x39 // ABS_MT_TRACKING_ID
+	absMtPressure   = 0x3a // ABS_MT_PRESSURE
+
 	busUSB = 0x03
 
 	stickMax   = 32767
@@ -377,7 +383,7 @@ func createTouchscreen() (*uinputDevice, error) {
 	if err := dev.setKeyBit(btnTouch); err != nil {
 		return fail(err)
 	}
-	for _, code := range []int{absX, absY} {
+	for _, code := range []int{absX, absY, absMtSlot, absMtPositionX, absMtPositionY, absMtTrackingID, absMtPressure} {
 		if err := dev.setAbsBit(code); err != nil {
 			return fail(err)
 		}
@@ -385,11 +391,18 @@ func createTouchscreen() (*uinputDevice, error) {
 	if err := dev.setPropBit(inputPropDirect); err != nil {
 		return fail(err)
 	}
-	if err := dev.setAbsRange(absX, 0, 32767, 0, 0); err != nil {
-		return fail(err)
-	}
-	if err := dev.setAbsRange(absY, 0, 32767, 0, 0); err != nil {
-		return fail(err)
+	for _, r := range [][5]int32{
+		{absX, 0, 32767, 0, 0},
+		{absY, 0, 32767, 0, 0},
+		{absMtSlot, 0, 0, 0, 0},
+		{absMtPositionX, 0, 32767, 0, 0},
+		{absMtPositionY, 0, 32767, 0, 0},
+		{absMtTrackingID, -1, 65535, 0, 0},
+		{absMtPressure, 0, 255, 0, 0},
+	} {
+		if err := dev.setAbsRange(int(r[0]), r[1], r[2], r[3], r[4]); err != nil {
+			return fail(err)
+		}
 	}
 	if err := dev.create(); err != nil {
 		return fail(err)
@@ -496,13 +509,14 @@ func (m *InputManager) HandleTouch(action string, x, y float64) {
 	}
 	switch action {
 	case "down":
-		if m.touchOn {
-			m.touch.emit(evAbs, absX, ax)
-			m.touch.emit(evAbs, absY, ay)
-			m.touch.sync()
-			return
+		m.touch.emit(evAbs, absMtSlot, 0)
+		if !m.touchOn {
+			m.touchOn = true
+			m.touch.emit(evAbs, absMtTrackingID, 1)
 		}
-		m.touchOn = true
+		m.touch.emit(evAbs, absMtPositionX, ax)
+		m.touch.emit(evAbs, absMtPositionY, ay)
+		m.touch.emit(evAbs, absMtPressure, 255)
 		m.touch.emit(evAbs, absX, ax)
 		m.touch.emit(evAbs, absY, ay)
 		m.touch.emit(evKey, btnTouch, 1)
@@ -511,6 +525,9 @@ func (m *InputManager) HandleTouch(action string, x, y float64) {
 		if !m.touchOn {
 			return
 		}
+		m.touch.emit(evAbs, absMtSlot, 0)
+		m.touch.emit(evAbs, absMtPositionX, ax)
+		m.touch.emit(evAbs, absMtPositionY, ay)
 		m.touch.emit(evAbs, absX, ax)
 		m.touch.emit(evAbs, absY, ay)
 		m.touch.sync()
@@ -519,6 +536,8 @@ func (m *InputManager) HandleTouch(action string, x, y float64) {
 			return
 		}
 		m.touchOn = false
+		m.touch.emit(evAbs, absMtSlot, 0)
+		m.touch.emit(evAbs, absMtTrackingID, -1)
 		m.touch.emit(evKey, btnTouch, 0)
 		m.touch.sync()
 	}
@@ -542,6 +561,8 @@ func (m *InputManager) ReleaseAll() {
 	}
 	if m.touch != nil && m.touchOn {
 		m.touchOn = false
+		m.touch.emit(evAbs, absMtSlot, 0)
+		m.touch.emit(evAbs, absMtTrackingID, -1)
 		m.touch.emit(evKey, btnTouch, 0)
 		m.touch.sync()
 	}

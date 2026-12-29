@@ -27,6 +27,7 @@
 #define MAX_LOG_LINES 15
 #define LOG_TEXT_LEN 160
 #define MAX_FINGERS 10
+#define MAX_CONTROLLERS 8
 #define TONE_MIN_MS 180
 
 typedef enum {
@@ -80,6 +81,14 @@ static int g_log_count = 0;
 static int g_log_head = 0;
 static int g_line_h = 16;
 
+typedef struct {
+  SDL_GameController *pad;
+  SDL_JoystickID instance;
+  char name[48];
+} ControllerSlot;
+
+static ControllerSlot g_controllers[MAX_CONTROLLERS];
+static int g_controller_count = 0;
 static SDL_GameController *g_controller = NULL;
 static Finger g_fingers[MAX_FINGERS];
 static bool g_dirty = true;
@@ -152,10 +161,15 @@ static void draw_texture(SDL_Texture *tex, int x, int y) {
 
 static void update_status_texture(void) {
   char status[160];
-  if (g_controller) {
-    snprintf(status, sizeof(status), "Controller: %s", SDL_GameControllerName(g_controller));
-  } else {
+  if (g_controller_count == 0) {
     snprintf(status, sizeof(status), "Controller: none connected");
+  } else if (g_controller_count == 1) {
+    snprintf(status, sizeof(status), "Controller: %s", g_controllers[0].name);
+  } else {
+    int used = snprintf(status, sizeof(status), "Controllers: %s", g_controllers[0].name);
+    for (int i = 1; i < g_controller_count && used > 0 && used < (int)sizeof(status); i++) {
+      used += snprintf(status + used, sizeof(status) - (size_t)used, ", %s", g_controllers[i].name);
+    }
   }
   if (g_status_tex) SDL_DestroyTexture(g_status_tex);
   g_status_tex = make_text_texture(g_font_small, status, (SDL_Color){203, 213, 225, 255},
@@ -346,8 +360,17 @@ static void handle_touch(const SDL_TouchFingerEvent *tf, const char *action) {
   }
 }
 
+static ControllerSlot *find_controller_slot(SDL_JoystickID instance) {
+  for (int i = 0; i < g_controller_count; i++) {
+    if (g_controllers[i].instance == instance) return &g_controllers[i];
+  }
+  return NULL;
+}
+
 static void open_controller(int device_index) {
-  if (g_controller) return;
+  if (g_controller_count >= MAX_CONTROLLERS) return;
+  SDL_JoystickID instance = SDL_JoystickGetDeviceInstanceID(device_index);
+  if (instance >= 0 && find_controller_slot(instance)) return;
 
   if (!SDL_IsGameController(device_index)) {
     SDL_Joystick *joy = SDL_JoystickOpen(device_index);
@@ -383,30 +406,56 @@ static void open_controller(int device_index) {
     add_log(CAT_SYS, "could not open controller: %s", SDL_GetError());
     return;
   }
-  g_controller = pad;
-
   SDL_Joystick *joy = SDL_GameControllerGetJoystick(pad);
+  instance = SDL_JoystickInstanceID(joy);
+  if (find_controller_slot(instance)) {
+    SDL_GameControllerClose(pad);
+    return;
+  }
+
+  ControllerSlot *slot = &g_controllers[g_controller_count++];
+  slot->pad = pad;
+  slot->instance = instance;
+  const char *name = SDL_GameControllerName(pad);
+  snprintf(slot->name, sizeof(slot->name), "%s", name ? name : "Controller");
+
   char guid[33];
   SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(joy), guid, sizeof(guid));
-  add_log(CAT_CTRL, "connected: %s (%s)", SDL_GameControllerName(pad), guid);
-  add_log(CAT_CTRL, "buttons=%d axes=%d", SDL_JoystickNumButtons(joy), SDL_JoystickNumAxes(joy));
+  add_log(CAT_CTRL, "connected: %s (%s)", slot->name, guid);
+  add_log(CAT_CTRL, "%s: buttons=%d axes=%d", slot->name, SDL_JoystickNumButtons(joy),
+          SDL_JoystickNumAxes(joy));
   char *mapping = SDL_GameControllerMapping(pad);
   if (mapping) {
     printf("controller mapping: %s\n", mapping);
     fflush(stdout);
     SDL_free(mapping);
   }
+  if (!g_controller || strstr(slot->name, "Handbeam")) g_controller = pad;
   update_status_texture();
   g_dirty = true;
 }
 
 static void close_controller_if_instance(SDL_JoystickID instance) {
-  if (!g_controller) return;
-  SDL_Joystick *joy = SDL_GameControllerGetJoystick(g_controller);
-  if (SDL_JoystickInstanceID(joy) != instance) return;
-  add_log(CAT_CTRL, "disconnected: %s", SDL_GameControllerName(g_controller));
-  SDL_GameControllerClose(g_controller);
-  g_controller = NULL;
+  int index = -1;
+  for (int i = 0; i < g_controller_count; i++) {
+    if (g_controllers[i].instance == instance) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return;
+
+  SDL_GameController *pad = g_controllers[index].pad;
+  char name[48];
+  snprintf(name, sizeof(name), "%s", g_controllers[index].name);
+  add_log(CAT_CTRL, "disconnected: %s", name);
+  SDL_GameControllerClose(pad);
+  if (g_controller == pad) g_controller = NULL;
+  for (int i = index + 1; i < g_controller_count; i++) {
+    g_controllers[i - 1] = g_controllers[i];
+  }
+  g_controller_count--;
+  if (!g_controller && g_controller_count > 0) g_controller = g_controllers[0].pad;
   memset(g_button_held, 0, sizeof(g_button_held));
   memset(g_trigger_held, 0, sizeof(g_trigger_held));
   refresh_tone_held();
@@ -444,6 +493,9 @@ static void handle_event(const SDL_Event *e) {
     case SDL_CONTROLLERBUTTONUP: {
       int button = e->cbutton.button;
       bool down = e->type == SDL_CONTROLLERBUTTONDOWN;
+      ControllerSlot *slot = find_controller_slot(e->cbutton.which);
+      if (slot) g_controller = slot->pad;
+      const char *label = slot ? slot->name : "controller";
       if (button >= 0 && button < SDL_CONTROLLER_BUTTON_MAX) {
         if (down && !g_button_held[button]) {
           g_button_held[button] = true;
@@ -456,15 +508,18 @@ static void handle_event(const SDL_Event *e) {
       char name[32];
       upper_copy(name, sizeof(name),
                  SDL_GameControllerGetStringForButton((SDL_GameControllerButton)button));
-      add_log(CAT_CTRL, "button %-10s %s", name, down ? "DOWN" : "UP");
+      add_log(CAT_CTRL, "%s: button %-10s %s", label, name, down ? "DOWN" : "UP");
       break;
     }
 
     case SDL_CONTROLLERAXISMOTION: {
+      ControllerSlot *slot = find_controller_slot(e->caxis.which);
+      if (slot) g_controller = slot->pad;
+      const char *label = slot ? slot->name : "controller";
       char name[32];
       upper_copy(name, sizeof(name),
                  SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)e->caxis.axis));
-      add_log(CAT_CTRL, "axis %-6s value=%6d (%+.3f)", name, e->caxis.value,
+      add_log(CAT_CTRL, "%s: axis %-6s value=%6d (%+.3f)", label, name, e->caxis.value,
               e->caxis.value / 32767.0f);
       int trigger = -1;
       if (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) trigger = 0;
@@ -654,7 +709,11 @@ static void cleanup(void) {
     SDL_CloseAudioDevice(g_audio_device);
     g_audio_device = 0;
   }
-  if (g_controller) SDL_GameControllerClose(g_controller);
+  for (int i = 0; i < g_controller_count; i++) {
+    if (g_controllers[i].pad) SDL_GameControllerClose(g_controllers[i].pad);
+  }
+  g_controller_count = 0;
+  g_controller = NULL;
   if (g_font) TTF_CloseFont(g_font);
   if (g_font_small) TTF_CloseFont(g_font_small);
   if (g_font_bold) TTF_CloseFont(g_font_bold);
