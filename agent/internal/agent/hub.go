@@ -67,6 +67,27 @@ func NewHub(cfg *Config, input *InputManager) *Hub {
 	}
 }
 
+func corsHeaders() http.Header {
+	return http.Header{
+		"Access-Control-Allow-Origin":  {"*"},
+		"Access-Control-Allow-Methods": {"GET, OPTIONS"},
+		"Access-Control-Allow-Headers": {"*"},
+	}
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for key, values := range corsHeaders() {
+			w.Header()[key] = values
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.serveWS)
@@ -79,7 +100,7 @@ func (h *Hub) Handler() http.Handler {
 			"protocol": ProtocolVersion,
 		})
 	})
-	return mux
+	return withCORS(mux)
 }
 
 func writeJSONSync(conn *websocket.Conn, value any) error {
@@ -92,7 +113,7 @@ func writeJSONSync(conn *websocket.Conn, value any) error {
 }
 
 func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := upgrader.Upgrade(w, r, corsHeaders())
 	if err != nil {
 		log.Printf("websocket upgrade: %v", err)
 		return
