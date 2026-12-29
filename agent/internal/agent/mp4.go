@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -40,31 +41,49 @@ type mp4Info struct {
 
 const maxBoxSize = 64 * 1024 * 1024
 
-func readBox(r io.Reader) (string, []byte, error) {
-	var hdr [8]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return "", nil, err
+func validBoxType(b []byte) bool {
+	for _, c := range b {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
 	}
-	typ := string(hdr[4:8])
-	size := uint64(binary.BigEndian.Uint32(hdr[0:4]))
-	header := hdr[:]
-	if size == 1 {
-		var ext [8]byte
-		if _, err := io.ReadFull(r, ext[:]); err != nil {
+	return true
+}
+
+// readBox reads the next MP4 box, skipping non-MP4 bytes such as library
+// banner output that occasionally leaks into the pipe on stdout.
+func readBox(r *bufio.Reader) (string, []byte, error) {
+	for {
+		hdr, err := r.Peek(8)
+		if err != nil {
 			return "", nil, err
 		}
-		size = binary.BigEndian.Uint64(ext[:])
-		header = append(append([]byte(nil), hdr[:]...), ext[:]...)
+		typ := string(hdr[4:8])
+		size := uint64(binary.BigEndian.Uint32(hdr[0:4]))
+		headerLen := 8
+		valid := validBoxType(hdr[4:8])
+		if valid && size == 1 {
+			ext, err := r.Peek(16)
+			if err != nil {
+				return "", nil, err
+			}
+			size = binary.BigEndian.Uint64(ext[8:16])
+			headerLen = 16
+		}
+		if valid && size >= uint64(headerLen) && size <= maxBoxSize {
+			raw := make([]byte, int(size))
+			if _, err := io.ReadFull(r, raw[:headerLen]); err != nil {
+				return "", nil, err
+			}
+			if _, err := io.ReadFull(r, raw[headerLen:]); err != nil {
+				return "", nil, err
+			}
+			return typ, raw, nil
+		}
+		if _, err := r.ReadByte(); err != nil {
+			return "", nil, err
+		}
 	}
-	if size < uint64(len(header)) || size > maxBoxSize {
-		return "", nil, fmt.Errorf("invalid MP4 box %q size %d", typ, size)
-	}
-	raw := make([]byte, int(size))
-	copy(raw, header)
-	if _, err := io.ReadFull(r, raw[len(header):]); err != nil {
-		return "", nil, err
-	}
-	return typ, raw, nil
 }
 
 func iterBoxes(data []byte, fn func(typ string, payload []byte) error) error {
@@ -173,11 +192,12 @@ func streamMP4(
 	onReady func(StreamMetadata, []byte),
 	onFragment func([]byte),
 ) error {
+	reader := bufio.NewReaderSize(r, 64*1024)
 	var initBuf bytes.Buffer
 	initDone := false
 	var frag []byte
 	for {
-		typ, raw, err := readBox(r)
+		typ, raw, err := readBox(reader)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				return nil

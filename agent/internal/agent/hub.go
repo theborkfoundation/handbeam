@@ -39,19 +39,26 @@ type inboundMessage struct {
 }
 
 type pipelineHandle struct {
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	lastErr error
 }
 
 type Hub struct {
 	cfg   *Config
 	input *InputManager
 
-	mu       sync.Mutex
-	clients  map[*Client]bool
-	pipeline *pipelineHandle
-	meta     *StreamMetadata
-	init     []byte
+	mu              sync.Mutex
+	clients         map[*Client]bool
+	pipeline        *pipelineHandle
+	meta            *StreamMetadata
+	init            []byte
+	restartFailures int
 }
+
+const (
+	maxPipelineRestarts  = 8
+	pipelineRestartDelay = 500 * time.Millisecond
+)
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
@@ -308,35 +315,43 @@ func (h *Hub) handleMessage(c *Client, msg *inboundMessage) {
 	}
 }
 
+func (h *Hub) newPipelineLocked() (context.Context, *pipelineHandle) {
+	ctx, cancel := context.WithCancel(context.Background())
+	handle := &pipelineHandle{cancel: cancel}
+	h.pipeline = handle
+	h.meta = nil
+	h.init = nil
+	return ctx, handle
+}
+
+func (h *Hub) launchPipeline(ctx context.Context, handle *pipelineHandle) {
+	cbs := &PipelineCallbacks{
+		OnReady: func(meta StreamMetadata, init []byte) {
+			h.onReady(handle, meta, init)
+		},
+		OnFragment: func(data []byte) {
+			h.onFragment(handle, data)
+		},
+		OnError: func(err error) {
+			h.onError(handle, err)
+		},
+	}
+	startPipeline(ctx, h.cfg, cbs, func(err error) {
+		h.onPipelineExit(handle, err)
+	})
+}
+
 func (h *Hub) startStreaming(c *Client) {
 	var cachedMeta *StreamMetadata
 	var cachedInit []byte
-	var startNew bool
 
 	h.mu.Lock()
 	c.streaming = true
 	if h.pipeline == nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		handle := &pipelineHandle{cancel: cancel}
-		h.pipeline = handle
-		h.meta = nil
-		h.init = nil
-		startNew = true
+		h.restartFailures = 0
+		ctx, handle := h.newPipelineLocked()
 		h.mu.Unlock()
-		cbs := &PipelineCallbacks{
-			OnReady: func(meta StreamMetadata, init []byte) {
-				h.onReady(handle, meta, init)
-			},
-			OnFragment: func(data []byte) {
-				h.onFragment(handle, data)
-			},
-			OnError: func(err error) {
-				h.onError(handle, err)
-			},
-		}
-		startPipeline(ctx, h.cfg, cbs, func(err error) {
-			h.onPipelineExit(handle, err)
-		})
+		h.launchPipeline(ctx, handle)
 		return
 	}
 	if h.meta != nil && len(h.init) > 0 {
@@ -345,9 +360,6 @@ func (h *Hub) startStreaming(c *Client) {
 	}
 	h.mu.Unlock()
 
-	if startNew {
-		return
-	}
 	if cachedMeta != nil {
 		c.enqueueJSON(*cachedMeta)
 		c.enqueueBinary(cachedInit)
@@ -385,6 +397,7 @@ func (h *Hub) onReady(handle *pipelineHandle, meta StreamMetadata, init []byte) 
 	}
 	h.meta = &meta
 	h.init = append([]byte(nil), init...)
+	h.restartFailures = 0
 	clients := make([]*Client, 0, len(h.clients))
 	for c := range h.clients {
 		if c.streaming {
@@ -419,27 +432,19 @@ func (h *Hub) onFragment(handle *pipelineHandle, data []byte) {
 
 func (h *Hub) onError(handle *pipelineHandle, err error) {
 	h.mu.Lock()
-	if h.pipeline != handle {
-		h.mu.Unlock()
-		return
+	if h.pipeline == handle {
+		handle.lastErr = err
 	}
 	h.mu.Unlock()
 	log.Printf("stream error: %v", err)
+}
+
+func truncateError(err error) string {
 	message := err.Error()
 	if len(message) > 2000 {
 		message = message[len(message)-2000:]
 	}
-	h.mu.Lock()
-	clients := make([]*Client, 0, len(h.clients))
-	for c := range h.clients {
-		if c.streaming {
-			clients = append(clients, c)
-		}
-	}
-	h.mu.Unlock()
-	for _, c := range clients {
-		c.enqueueJSON(map[string]any{"type": "error", "message": message})
-	}
+	return message
 }
 
 func (h *Hub) onPipelineExit(handle *pipelineHandle, err error) {
@@ -448,23 +453,78 @@ func (h *Hub) onPipelineExit(handle *pipelineHandle, err error) {
 		h.mu.Unlock()
 		return
 	}
+	wasReady := h.meta != nil
 	h.pipeline = nil
 	h.meta = nil
 	h.init = nil
 	clients := make([]*Client, 0, len(h.clients))
 	for c := range h.clients {
 		if c.streaming {
-			c.streaming = false
 			clients = append(clients, c)
 		}
 	}
+	if len(clients) == 0 {
+		h.mu.Unlock()
+		if err != nil {
+			log.Printf("stream stopped: %v", err)
+		}
+		return
+	}
+	if wasReady {
+		h.restartFailures = 0
+	} else {
+		h.restartFailures++
+	}
+	if h.restartFailures >= maxPipelineRestarts {
+		for _, c := range clients {
+			c.streaming = false
+		}
+		lastErr := handle.lastErr
+		if lastErr == nil {
+			lastErr = err
+		}
+		h.restartFailures = 0
+		h.mu.Unlock()
+		if err != nil {
+			log.Printf("stream stopped: %v", err)
+		}
+		for _, c := range clients {
+			if lastErr != nil {
+				c.enqueueJSON(map[string]any{"type": "error", "message": truncateError(lastErr)})
+			} else {
+				c.enqueueJSON(map[string]any{"type": "stream-stopped"})
+			}
+		}
+		return
+	}
 	h.mu.Unlock()
 	if err != nil {
-		log.Printf("stream stopped: %v", err)
+		log.Printf("stream interrupted (%v); restarting", err)
+	} else {
+		log.Printf("stream interrupted; restarting")
 	}
-	for _, c := range clients {
-		c.enqueueJSON(map[string]any{"type": "stream-stopped"})
-	}
+	go func() {
+		time.Sleep(pipelineRestartDelay)
+		h.mu.Lock()
+		if h.pipeline != nil {
+			h.mu.Unlock()
+			return
+		}
+		stillStreaming := false
+		for c := range h.clients {
+			if c.streaming {
+				stillStreaming = true
+				break
+			}
+		}
+		if !stillStreaming {
+			h.mu.Unlock()
+			return
+		}
+		ctx, handle := h.newPipelineLocked()
+		h.mu.Unlock()
+		h.launchPipeline(ctx, handle)
+	}()
 }
 
 func (h *Hub) Close() {
