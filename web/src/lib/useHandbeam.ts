@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MsePlayer } from './mse'
+import type { PlayerKind, StreamPlayer } from './player'
+import { WebCodecsPlayer } from './webcodecs'
 import type {
   InputCapabilities,
   ServerEntry,
@@ -22,6 +24,7 @@ export interface HandbeamStream {
   error: string
   metadata: StreamMetadata | null
   input: InputCapabilities
+  playerKind: PlayerKind
   muted: boolean
   needsGesture: boolean
   send: (message: StreamMessage) => void
@@ -35,25 +38,31 @@ export interface HandbeamStream {
 export function useHandbeam(
   server: ServerEntry,
   videoRef: React.RefObject<HTMLVideoElement | null>,
+  canvasRef: React.RefObject<HTMLCanvasElement | null>,
 ): HandbeamStream {
   const [status, setStatus] = useState<StreamStatus>('connecting')
   const [error, setError] = useState('')
   const [metadata, setMetadata] = useState<StreamMetadata | null>(null)
   const [input, setInput] = useState<InputCapabilities>({ gamepad: false, touch: false })
+  const [playerKind, setPlayerKind] = useState<PlayerKind>('mse')
   const [muted, setMuted] = useState(true)
   const [needsGesture, setNeedsGesture] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
-  const playerRef = useRef<MsePlayer | null>(null)
+  const playerRef = useRef<StreamPlayer | null>(null)
   const retryTimerRef = useRef<number | null>(null)
   const attemptsRef = useRef(0)
   const intentionalRef = useRef(false)
   const mountedRef = useRef(true)
   const mutedRef = useRef(true)
   const noReconnectRef = useRef(false)
+  const metaRef = useRef<StreamMetadata | null>(null)
+  const initChunkRef = useRef<ArrayBuffer | null>(null)
+  const fallbackAttemptedRef = useRef(false)
 
   useEffect(() => {
     mutedRef.current = muted
+    playerRef.current?.setMuted(muted)
     if (videoRef.current) videoRef.current.muted = muted
   }, [muted, videoRef])
 
@@ -76,22 +85,14 @@ export function useHandbeam(
       }
     }
     playerRef.current?.reset()
+    playerRef.current = null
+    metaRef.current = null
+    initChunkRef.current = null
+    fallbackAttemptedRef.current = false
     setMetadata(null)
     setError('')
     setNeedsGesture(false)
     setStatus(attemptsRef.current > 0 ? 'reconnecting' : 'connecting')
-
-    const video = videoRef.current
-    if (video) {
-      if (!playerRef.current) {
-        playerRef.current = new MsePlayer(video, (message) => {
-          if (!mountedRef.current) return
-          noReconnectRef.current = true
-          setError(message)
-          setStatus('error')
-        })
-      }
-    }
 
     const ws = new WebSocket(server.url)
     ws.binaryType = 'arraybuffer'
@@ -138,13 +139,76 @@ export function useHandbeam(
             setMetadata(meta)
             setStatus('streaming')
             attemptsRef.current = 0
-            if (playerRef.current) {
-              playerRef.current.start(meta)
-              const v = videoRef.current
-              if (v) {
-                v.muted = mutedRef.current
-                v.play().catch(() => setNeedsGesture(true))
+            metaRef.current = meta
+            initChunkRef.current = null
+            fallbackAttemptedRef.current = false
+
+            const video = videoRef.current
+            const canvas = canvasRef.current
+            let player: StreamPlayer | null = null
+            let kind: PlayerKind = 'mse'
+            const onPlayerError = (message: string) => {
+              if (!mountedRef.current) return
+              if (
+                kind === 'webcodecs' &&
+                video &&
+                playerRef.current === player &&
+                metaRef.current &&
+                initChunkRef.current &&
+                !fallbackAttemptedRef.current
+              ) {
+                fallbackAttemptedRef.current = true
+                playerRef.current?.reset()
+                const fallback = new MsePlayer(video, (fallbackError) => {
+                  if (!mountedRef.current) return
+                  failAndClose(fallbackError)
+                })
+                playerRef.current = fallback
+                setPlayerKind('mse')
+                fallback.setMuted(mutedRef.current)
+                fallback.start(metaRef.current)
+                fallback.append(initChunkRef.current)
+                video.muted = mutedRef.current
+                fallback
+                  .resume()
+                  .then(() => setNeedsGesture(false))
+                  .catch(() => setNeedsGesture(true))
+                return
               }
+              failAndClose(message)
+            }
+
+            if (canvas && WebCodecsPlayer.supported(meta)) {
+              player = new WebCodecsPlayer(canvas, onPlayerError, mutedRef.current)
+              kind = 'webcodecs'
+            } else if (video) {
+              player = new MsePlayer(video, onPlayerError)
+              kind = 'mse'
+            }
+            if (!player) {
+              failAndClose('No video output is available in this browser')
+              break
+            }
+
+            playerRef.current?.reset()
+            playerRef.current = player
+            setPlayerKind(kind)
+            player.setMuted(mutedRef.current)
+            player.start(meta)
+            if (kind === 'webcodecs') {
+              setNeedsGesture(false)
+              if (!mutedRef.current) {
+                player
+                  .resume()
+                  .then(() => setNeedsGesture(false))
+                  .catch(() => setNeedsGesture(true))
+              }
+            } else if (video) {
+              video.muted = mutedRef.current
+              player
+                .resume()
+                .then(() => setNeedsGesture(false))
+                .catch(() => setNeedsGesture(true))
             }
             break
           }
@@ -161,6 +225,7 @@ export function useHandbeam(
             break
         }
       } else if (event.data instanceof ArrayBuffer) {
+        if (!initChunkRef.current) initChunkRef.current = event.data
         playerRef.current?.append(event.data)
       }
     }
@@ -169,6 +234,7 @@ export function useHandbeam(
       if (wsRef.current !== ws) return
       wsRef.current = null
       playerRef.current?.reset()
+      playerRef.current = null
       setMetadata(null)
       if (intentionalRef.current || !mountedRef.current) {
         return
@@ -199,7 +265,7 @@ export function useHandbeam(
     ws.onerror = () => {
       // onclose handles reconnection and state.
     }
-  }, [server.url, server.psk, videoRef])
+  }, [server.url, server.psk, videoRef, canvasRef])
 
   useEffect(() => {
     mountedRef.current = true
@@ -227,6 +293,7 @@ export function useHandbeam(
         }
       }
       playerRef.current?.reset()
+      playerRef.current = null
     }
   }, [connect])
 
@@ -267,45 +334,49 @@ export function useHandbeam(
       }
     }
     playerRef.current?.reset()
+    playerRef.current = null
   }, [])
 
   const enableSound = useCallback(() => {
+    mutedRef.current = false
+    setMuted(false)
     const video = videoRef.current
-    if (video) {
-      video.muted = false
-      setMuted(false)
-      video
-        .play()
-        .then(() => setNeedsGesture(false))
-        .catch(() => setNeedsGesture(true))
-    }
+    if (video) video.muted = false
+    const player = playerRef.current
+    if (!player) return
+    player.setMuted(false)
+    player
+      .resume()
+      .then(() => setNeedsGesture(false))
+      .catch(() => setNeedsGesture(true))
   }, [videoRef])
 
   const toggleMute = useCallback(() => {
-    const video = videoRef.current
-    if (!video) return
     if (mutedRef.current) {
       enableSound()
     } else {
-      video.muted = true
+      mutedRef.current = true
       setMuted(true)
+      playerRef.current?.setMuted(true)
+      if (videoRef.current) videoRef.current.muted = true
     }
   }, [enableSound, videoRef])
 
   const activatePlayback = useCallback(() => {
-    const video = videoRef.current
-    if (!video) return
-    video
-      .play()
+    const player = playerRef.current
+    if (!player) return
+    player
+      .resume()
       .then(() => setNeedsGesture(false))
       .catch(() => setNeedsGesture(true))
-  }, [videoRef])
+  }, [])
 
   return {
     status,
     error,
     metadata,
     input,
+    playerKind,
     muted,
     needsGesture,
     send,

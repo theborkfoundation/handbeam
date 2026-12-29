@@ -10,7 +10,7 @@ import (
 const (
 	Version         = "0.1.0"
 	DefaultListen   = "127.0.0.1:8480"
-	DefaultFPS      = 10
+	DefaultFPS      = 20
 	DefaultBitrate  = "1500k"
 	DefaultAudioBit = "96k"
 	ProtocolVersion = 1

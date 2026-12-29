@@ -99,7 +99,8 @@ function statusBadge(status: StreamStatus): { badge: string; dot: string } {
 export function StreamView({ server, onBack }: StreamViewProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const stream = useHandbeam(server, videoRef)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const stream = useHandbeam(server, videoRef, canvasRef)
   const send = stream.send
   const [showControls, setShowControls] = useState(true)
   const [touchMode, setTouchMode] = useState(true)
@@ -289,16 +290,21 @@ export function StreamView({ server, onBack }: StreamViewProps) {
       >
         <video
           ref={videoRef}
-          className="h-full w-full bg-black object-contain"
+          className={`${stream.playerKind === 'webcodecs' ? 'hidden' : ''} h-full w-full bg-black object-contain`}
           playsInline
           muted={stream.muted}
           disablePictureInPicture
         />
+        <canvas
+          ref={canvasRef}
+          className={`${stream.playerKind === 'webcodecs' ? '' : 'hidden'} h-full w-full bg-black object-contain`}
+        />
 
-        {streaming && (
+        {streaming && metadata && (
           <TouchLayer
             stageRef={stageRef}
-            videoRef={videoRef}
+            mediaWidth={metadata.video.width}
+            mediaHeight={metadata.video.height}
             enabled={touchMode}
             send={stream.send}
           />

@@ -66,7 +66,7 @@ For example, against the kit's sway VNC kiosk on a Linux host:
 ```sh
 XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-kiosk \
   ./dist/handbeam-agent-$(go env GOARCH) --listen 127.0.0.1:8480 --psk test \
-  --source wlroots --wayland-display wayland-kiosk --fps 10 \
+  --source wlroots --wayland-display wayland-kiosk --fps 20 \
   --audio-source command \
   --audio-command 'ffmpeg -hide_banner -loglevel error -re -f lavfi -i sine=frequency=440:sample_rate=48000 -ac 2 -f s16le -ar 48000 pipe:1'
 ```
@@ -84,7 +84,7 @@ and touchscreen to be created.
 | `--wayland-display` | `$WAYLAND_DISPLAY` or `wayland-0` | Wayland socket name/path for `wlroots` |
 | `--wayland-output` | first output | wlroots output name |
 | `--kms-device` | `/dev/dri/card0` | DRM device for `kmsdrm` (direct plane read) |
-| `--fps` | `10` | capture frame rate, 1–30 |
+| `--fps` | `20` | capture frame rate, 1–30 |
 | `--width` / `--height` | native | optional output scaling |
 | `--bitrate` | `1500k` | video bitrate |
 | `--encoder` | `libx264` | ffmpeg video encoder |
@@ -142,8 +142,12 @@ bun run build    # dist/
 - **Multiple servers** stored in localStorage (name, WebSocket URL, PSK) with
   add/edit/delete and last-used marker. `http(s)://` URLs are normalized to
   `ws(s)://`; a bare host gets `/ws`.
-- **Live stream** via native WebSocket and `SourceBuffer` / `ManagedMediaSource`
-  (MSE) playing fragmented MP4 (H.264 Constrained Baseline + AAC-LC).
+- **Live stream** via native WebSocket. WebCodecs (`VideoDecoder` and
+  `AudioDecoder`) renders frames directly to a canvas with low-latency Web Audio;
+  browsers without WebCodecs fall back to `SourceBuffer` /
+  `ManagedMediaSource` (MSE) playing fragmented MP4 (H.264 Constrained Baseline
+  + AAC-LC). WebCodecs requires a secure context (HTTPS or localhost); full
+  WebCodecs audio requires Safari 26+ on iOS/macOS.
 - **Touch forwarding** on the video surface with a visible touch indicator
   (toggle in the header). Single-touch absolute coordinates are sent as
   normalized values.
@@ -199,7 +203,8 @@ chunks:
 4. Client sends `{"type":"start"}`. Server streams:
    - text `{"type":"metadata","container":"mp4","mime":"video/mp4; codecs=\"avc1.42c01f, mp4a.40.2\"","video":{...},"audio":{...}}`
    - binary WebSocket messages: first `ftyp`+`moov` init segment, then
-     `moof`+`mdat` fragments (about 100 ms each).
+     `moof`+`mdat` fragments (about one frame, 50 ms at the default 20 fps;
+     keyframes every 10 frames, about 500 ms).
 5. Input messages (any time after auth):
    - `{"type":"button","name":"BTN_SOUTH","down":true}`
    - `{"type":"axis","name":"ABS_X","value":-32767}`

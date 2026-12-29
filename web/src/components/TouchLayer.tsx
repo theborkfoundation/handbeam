@@ -4,7 +4,8 @@ import type { StreamMessage } from '../lib/types'
 
 interface TouchLayerProps {
   stageRef: RefObject<HTMLElement | null>
-  videoRef: RefObject<HTMLVideoElement | null>
+  mediaWidth: number
+  mediaHeight: number
   enabled: boolean
   send: (message: StreamMessage) => void
 }
@@ -18,14 +19,15 @@ interface Point {
 
 function mapPoint(
   stage: HTMLElement | null,
-  video: HTMLVideoElement | null,
+  mediaWidth: number,
+  mediaHeight: number,
   clientX: number,
   clientY: number,
   clamp: boolean,
 ): Point | null {
-  if (!stage || !video) return null
-  const vw = video.videoWidth
-  const vh = video.videoHeight
+  if (!stage) return null
+  const vw = mediaWidth
+  const vh = mediaHeight
   if (!vw || !vh) return null
   const sr = stage.getBoundingClientRect()
   const scale = Math.min(sr.width / vw, sr.height / vh)
@@ -49,7 +51,13 @@ function mapPoint(
   }
 }
 
-export function TouchLayer({ stageRef, videoRef, enabled, send }: TouchLayerProps) {
+export function TouchLayer({
+  stageRef,
+  mediaWidth,
+  mediaHeight,
+  enabled,
+  send,
+}: TouchLayerProps) {
   const pointerIdRef = useRef<number | null>(null)
   const [indicator, setIndicator] = useState<{ x: number; y: number; px: number; py: number } | null>(
     null,
@@ -68,7 +76,14 @@ export function TouchLayer({ stageRef, videoRef, enabled, send }: TouchLayerProp
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!enabled || pointerIdRef.current !== null) return
     if (e.pointerType === 'mouse' && e.button !== 0) return
-    const point = mapPoint(stageRef.current, videoRef.current, e.clientX, e.clientY, false)
+    const point = mapPoint(
+      stageRef.current,
+      mediaWidth,
+      mediaHeight,
+      e.clientX,
+      e.clientY,
+      false,
+    )
     if (!point) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -79,7 +94,14 @@ export function TouchLayer({ stageRef, videoRef, enabled, send }: TouchLayerProp
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerIdRef.current !== e.pointerId) return
-    const point = mapPoint(stageRef.current, videoRef.current, e.clientX, e.clientY, true)
+    const point = mapPoint(
+      stageRef.current,
+      mediaWidth,
+      mediaHeight,
+      e.clientX,
+      e.clientY,
+      true,
+    )
     if (!point) return
     setIndicator(point)
     send({ type: 'touch', action: 'move', x: point.x, y: point.y })
@@ -87,7 +109,14 @@ export function TouchLayer({ stageRef, videoRef, enabled, send }: TouchLayerProp
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pointerIdRef.current !== e.pointerId) return
-    const point = mapPoint(stageRef.current, videoRef.current, e.clientX, e.clientY, true)
+    const point = mapPoint(
+      stageRef.current,
+      mediaWidth,
+      mediaHeight,
+      e.clientX,
+      e.clientY,
+      true,
+    )
     finish('up', point)
   }
 

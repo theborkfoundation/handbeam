@@ -196,7 +196,11 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 			"-x264-params", "repeat-headers=1",
 		)
 	}
-	gop := cfg.FPS
+	gop := cfg.FPS / 2
+	if gop < 1 {
+		gop = 1
+	}
+	fragmentDuration := strconv.Itoa(1000000 / cfg.FPS)
 	args = append(args,
 		"-r", strconv.Itoa(cfg.FPS),
 		"-g", strconv.Itoa(gop),
@@ -220,7 +224,7 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 	args = append(args,
 		"-flush_packets", "1",
 		"-movflags", "empty_moov+default_base_moof+frag_keyframe",
-		"-frag_duration", "100000",
+		"-frag_duration", fragmentDuration,
 		"-f", "mp4",
 		"pipe:1",
 	)

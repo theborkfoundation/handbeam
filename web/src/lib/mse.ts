@@ -1,4 +1,5 @@
 import { isInitSegment, isKeyframeFragment, parseVideoTrackId } from './fmp4'
+import type { StreamPlayer } from './player'
 import type { StreamMetadata } from './types'
 
 type ManagedMediaSourceCtor = typeof MediaSource
@@ -9,17 +10,16 @@ interface QueuedChunk {
   isKeyframe: boolean
 }
 
-const TARGET_LIVE_LAG = 0.25
-const MAX_LIVE_LAG = 0.4
-const MAX_QUEUED_CHUNKS = 24
-const MAX_BUFFER_AHEAD = 12
+const MAX_PENDING_FRAGMENTS = 3
+const MAX_BUFFER_AHEAD = 4
+const MAX_PLAYBACK_LAG = 1
 
 function mediaSourceCtor(): ManagedMediaSourceCtor | undefined {
   const w = window as unknown as { ManagedMediaSource?: ManagedMediaSourceCtor }
   return w.ManagedMediaSource ?? window.MediaSource
 }
 
-export class MsePlayer {
+export class MsePlayer implements StreamPlayer {
   private readonly video: HTMLVideoElement
   private readonly onError: (message: string) => void
   private mediaSource: MediaSource | null = null
@@ -27,8 +27,10 @@ export class MsePlayer {
   private objectUrl: string | null = null
   private queue: QueuedChunk[] = []
   private videoTrackId: number | null = null
-  private liveAligned = false
+  private frameDuration = 0.1
   private waitingForKeyframe = false
+  private pendingLiveJump = false
+  private liveJumpArmed = false
   private destroyed = false
   private started = false
 
@@ -41,6 +43,7 @@ export class MsePlayer {
     this.reset()
     this.destroyed = false
     this.started = true
+    this.frameDuration = 1 / Math.max(1, metadata.video.fps || 10)
 
     const Ctor = mediaSourceCtor()
     if (!Ctor) {
@@ -84,6 +87,14 @@ export class MsePlayer {
     ms.addEventListener('startstreaming', openHandler, { once: true })
   }
 
+  setMuted(muted: boolean): void {
+    this.video.muted = muted
+  }
+
+  resume(): Promise<void> {
+    return this.video.play()
+  }
+
   append(data: ArrayBuffer): void {
     if (!this.started || this.destroyed) return
     const chunk = new Uint8Array(data)
@@ -97,22 +108,36 @@ export class MsePlayer {
     }
 
     this.queue.push({ data: chunk, isInit, isKeyframe })
-    if (this.queue.length > MAX_QUEUED_CHUNKS) this.discardStaleChunks()
+    if (this.pendingFragmentCount() > MAX_PENDING_FRAGMENTS) {
+      this.skipPendingFragments()
+    }
     this.flush()
   }
 
-  private discardStaleChunks(): void {
+  private pendingFragmentCount(): number {
+    let count = 0
+    for (const chunk of this.queue) {
+      if (!chunk.isInit) count += 1
+    }
+    return count
+  }
+
+  private skipPendingFragments(): void {
+    this.pendingLiveJump = true
+    this.liveJumpArmed = false
+
     const initChunks = this.queue.filter((chunk) => chunk.isInit)
+    const fragments = this.queue.filter((chunk) => !chunk.isInit)
     let keyframeIndex = -1
-    for (let i = this.queue.length - 1; i >= 0; i--) {
-      if (!this.queue[i].isInit && this.queue[i].isKeyframe) {
+    for (let i = fragments.length - 1; i >= 0; i--) {
+      if (fragments[i].isKeyframe) {
         keyframeIndex = i
         break
       }
     }
-    if (keyframeIndex >= 0) {
-      const kept = this.queue.slice(keyframeIndex).filter((chunk) => !chunk.isInit)
-      this.queue = [...initChunks, ...kept]
+
+    if (keyframeIndex >= 0 && fragments.length - keyframeIndex <= MAX_PENDING_FRAGMENTS) {
+      this.queue = [...initChunks, ...fragments.slice(keyframeIndex)]
       this.waitingForKeyframe = false
     } else {
       this.queue = initChunks
@@ -130,6 +155,9 @@ export class MsePlayer {
     if (!chunk) return
     try {
       sb.appendBuffer(chunk.data as BufferSource)
+      if (this.pendingLiveJump && !chunk.isInit && chunk.isKeyframe) {
+        this.liveJumpArmed = true
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'QuotaExceededError') {
         this.queue.unshift(chunk)
@@ -142,42 +170,43 @@ export class MsePlayer {
   }
 
   private onUpdateEnd(): void {
+    if (this.pendingLiveJump && this.liveJumpArmed && this.queue.length === 0) {
+      this.pendingLiveJump = false
+      this.liveJumpArmed = false
+      this.seekToLiveEdge()
+    }
     this.trim(false)
-    this.syncLiveEdge()
+    this.catchUpIfBehind()
     this.flush()
   }
 
-  private syncLiveEdge(): void {
+  private seekToLiveEdge(): void {
     if (this.destroyed) return
-    const video = this.video
-    const buffered = video.buffered
+    const buffered = this.video.buffered
     if (buffered.length === 0) return
     const last = buffered.length - 1
     const start = buffered.start(last)
     const end = buffered.end(last)
-
-    if (!this.liveAligned) {
-      if (end - start < TARGET_LIVE_LAG) return
-      this.liveAligned = true
-      this.seekTo(Math.max(start, end - TARGET_LIVE_LAG))
-      return
-    }
-
-    if (video.seeking) return
-    if (end - video.currentTime > MAX_LIVE_LAG) {
-      this.seekTo(Math.max(start, end - TARGET_LIVE_LAG))
-    }
-  }
-
-  private seekTo(target: number): void {
-    const video = this.video
+    const target = Math.max(start, end - this.frameDuration)
     try {
-      if (Number.isFinite(target) && Math.abs(video.currentTime - target) > 0.02) {
-        video.currentTime = target
+      if (Number.isFinite(target) && Math.abs(this.video.currentTime - target) > 0.01) {
+        this.video.currentTime = target
       }
     } catch {
       // Ignore seek failures on a not-yet-seekable stream.
     }
+  }
+
+  private catchUpIfBehind(): void {
+    if (this.destroyed || this.pendingLiveJump || this.waitingForKeyframe) return
+    const video = this.video
+    if (video.seeking || video.paused) return
+    const buffered = video.buffered
+    if (buffered.length === 0) return
+    const last = buffered.length - 1
+    const end = buffered.end(last)
+    if (end - video.currentTime <= MAX_PLAYBACK_LAG) return
+    this.seekToLiveEdge()
   }
 
   private trim(force: boolean): void {
@@ -202,8 +231,10 @@ export class MsePlayer {
     this.started = false
     this.queue = []
     this.videoTrackId = null
-    this.liveAligned = false
+    this.frameDuration = 0.1
     this.waitingForKeyframe = false
+    this.pendingLiveJump = false
+    this.liveJumpArmed = false
     this.sourceBuffer = null
     const ms = this.mediaSource
     this.mediaSource = null
