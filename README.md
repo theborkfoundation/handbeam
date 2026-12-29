@@ -105,6 +105,11 @@ and touchscreen to be created.
   ffmpeg, and feeds H.264.
 - **`test`** — ffmpeg `testsrc2` pattern for development without a compositor.
 
+Raw capture sources timestamp frames with ffmpeg's wall clock and pass them
+through as variable frame rate instead of assuming the requested FPS was
+achieved. If capture runs slower than requested, the media timeline and audio
+stay wall-synchronized instead of drifting into multi-second stalls.
+
 ### Audio sources
 
 - **`auto`** — uses the Pulse/PipeWire default sink monitor when `pactl` is
@@ -148,6 +153,10 @@ bun run build    # dist/
   `ManagedMediaSource` (MSE) playing fragmented MP4 (H.264 Constrained Baseline
   + AAC-LC). WebCodecs requires a secure context (HTTPS or localhost); full
   WebCodecs audio requires Safari 26+ on iOS/macOS.
+- **Stream stats overlay**: toggle in the header. Shows network bitrate and
+  fragment rate, incoming/drawn FPS, decode latency and queue (WebCodecs) or
+  buffer lag (MSE), skipped frames, frame age, stream clock speed, audio lead
+  and drops, and session time.
 - **Touch forwarding** on the video surface with a visible touch indicator
   (toggle in the header). Single-touch absolute coordinates are sent as
   normalized values.

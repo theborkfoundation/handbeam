@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MsePlayer } from './mse'
-import type { PlayerKind, StreamPlayer } from './player'
+import type { PlayerKind, StreamPlayer, StreamStats } from './player'
 import { WebCodecsPlayer } from './webcodecs'
 import type {
   InputCapabilities,
@@ -25,6 +25,7 @@ export interface HandbeamStream {
   metadata: StreamMetadata | null
   input: InputCapabilities
   playerKind: PlayerKind
+  stats: StreamStats | null
   muted: boolean
   needsGesture: boolean
   send: (message: StreamMessage) => void
@@ -45,6 +46,7 @@ export function useHandbeam(
   const [metadata, setMetadata] = useState<StreamMetadata | null>(null)
   const [input, setInput] = useState<InputCapabilities>({ gamepad: false, touch: false })
   const [playerKind, setPlayerKind] = useState<PlayerKind>('mse')
+  const [stats, setStats] = useState<StreamStats | null>(null)
   const [muted, setMuted] = useState(true)
   const [needsGesture, setNeedsGesture] = useState(false)
 
@@ -59,6 +61,16 @@ export function useHandbeam(
   const metaRef = useRef<StreamMetadata | null>(null)
   const initChunkRef = useRef<ArrayBuffer | null>(null)
   const fallbackAttemptedRef = useRef(false)
+  const rxMessagesRef = useRef(0)
+  const rxBytesRef = useRef(0)
+  const metadataAtRef = useRef(0)
+  const statsPrevRef = useRef<{
+    time: number
+    bytes: number
+    messages: number
+    receivedVideoSamples: number
+    drawnFrames: number
+  } | null>(null)
 
   useEffect(() => {
     mutedRef.current = muted
@@ -89,6 +101,11 @@ export function useHandbeam(
     metaRef.current = null
     initChunkRef.current = null
     fallbackAttemptedRef.current = false
+    rxMessagesRef.current = 0
+    rxBytesRef.current = 0
+    metadataAtRef.current = 0
+    statsPrevRef.current = null
+    setStats(null)
     setMetadata(null)
     setError('')
     setNeedsGesture(false)
@@ -142,6 +159,11 @@ export function useHandbeam(
             metaRef.current = meta
             initChunkRef.current = null
             fallbackAttemptedRef.current = false
+            rxMessagesRef.current = 0
+            rxBytesRef.current = 0
+            metadataAtRef.current = performance.now()
+            statsPrevRef.current = null
+            setStats(null)
 
             const video = videoRef.current
             const canvas = canvasRef.current
@@ -165,6 +187,8 @@ export function useHandbeam(
                 })
                 playerRef.current = fallback
                 setPlayerKind('mse')
+                statsPrevRef.current = null
+                setStats(null)
                 fallback.setMuted(mutedRef.current)
                 fallback.start(metaRef.current)
                 fallback.append(initChunkRef.current)
@@ -225,6 +249,8 @@ export function useHandbeam(
             break
         }
       } else if (event.data instanceof ArrayBuffer) {
+        rxMessagesRef.current += 1
+        rxBytesRef.current += event.data.byteLength
         if (!initChunkRef.current) initChunkRef.current = event.data
         playerRef.current?.append(event.data)
       }
@@ -235,6 +261,7 @@ export function useHandbeam(
       wsRef.current = null
       playerRef.current?.reset()
       playerRef.current = null
+      setStats(null)
       setMetadata(null)
       if (intentionalRef.current || !mountedRef.current) {
         return
@@ -268,6 +295,45 @@ export function useHandbeam(
   }, [server.url, server.psk, videoRef, canvasRef])
 
   useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!mountedRef.current) return
+      const player = playerRef.current
+      const meta = metaRef.current
+      if (!player || !meta) return
+      const now = performance.now()
+      const playerStats = player.getStats()
+      const prev = statsPrevRef.current
+      let kbps = 0
+      let fragmentsPerSec = 0
+      let receivedVideoFps = 0
+      let drawnVideoFps = 0
+      if (prev && now > prev.time) {
+        const dt = (now - prev.time) / 1000
+        kbps = ((rxBytesRef.current - prev.bytes) * 8) / 1000 / dt
+        fragmentsPerSec = (rxMessagesRef.current - prev.messages) / dt
+        receivedVideoFps = (playerStats.receivedVideoSamples - prev.receivedVideoSamples) / dt
+        drawnVideoFps = (playerStats.drawnFrames - prev.drawnFrames) / dt
+      }
+      statsPrevRef.current = {
+        time: now,
+        bytes: rxBytesRef.current,
+        messages: rxMessagesRef.current,
+        receivedVideoSamples: playerStats.receivedVideoSamples,
+        drawnFrames: playerStats.drawnFrames,
+      }
+      setStats({
+        ...playerStats,
+        kbps,
+        fragmentsPerSec,
+        receivedVideoFps,
+        drawnVideoFps,
+        uptimeSec: Math.max(0, (now - metadataAtRef.current) / 1000),
+      })
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
     mountedRef.current = true
     intentionalRef.current = false
     noReconnectRef.current = false
@@ -276,6 +342,7 @@ export function useHandbeam(
     return () => {
       mountedRef.current = false
       intentionalRef.current = true
+      setStats(null)
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current)
         retryTimerRef.current = null
@@ -335,6 +402,7 @@ export function useHandbeam(
     }
     playerRef.current?.reset()
     playerRef.current = null
+    setStats(null)
   }, [])
 
   const enableSound = useCallback(() => {
@@ -377,6 +445,7 @@ export function useHandbeam(
     metadata,
     input,
     playerKind,
+    stats,
     muted,
     needsGesture,
     send,

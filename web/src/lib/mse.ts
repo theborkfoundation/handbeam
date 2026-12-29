@@ -1,5 +1,7 @@
 import { isInitSegment, isKeyframeFragment, parseVideoTrackId } from './fmp4'
-import type { StreamPlayer } from './player'
+import { parseInitSegment, parseMediaFragment } from './fmp4demux'
+import type { Mp4Init } from './fmp4demux'
+import type { PlayerStats, StreamPlayer } from './player'
 import type { StreamMetadata } from './types'
 
 type ManagedMediaSourceCtor = typeof MediaSource
@@ -20,6 +22,8 @@ function mediaSourceCtor(): ManagedMediaSourceCtor | undefined {
 }
 
 export class MsePlayer implements StreamPlayer {
+  readonly kind = 'mse' as const
+
   private readonly video: HTMLVideoElement
   private readonly onError: (message: string) => void
   private mediaSource: MediaSource | null = null
@@ -33,6 +37,13 @@ export class MsePlayer implements StreamPlayer {
   private liveJumpArmed = false
   private destroyed = false
   private started = false
+  private receivedVideoSamples = 0
+  private drawnFrames = 0
+  private skippedFrames = 0
+  private lastFrameWallMs = 0
+  private demuxInit: Mp4Init | null = null
+  private readonly mediaHistory: Array<{ wall: number; timestampUs: number }> = []
+  private lastObservedDrawnFrames = 0
 
   constructor(video: HTMLVideoElement, onError: (message: string) => void) {
     this.video = video
@@ -44,6 +55,7 @@ export class MsePlayer implements StreamPlayer {
     this.destroyed = false
     this.started = true
     this.frameDuration = 1 / Math.max(1, metadata.video.fps || 10)
+    this.scheduleVideoFrameCallback()
 
     const Ctor = mediaSourceCtor()
     if (!Ctor) {
@@ -95,15 +107,56 @@ export class MsePlayer implements StreamPlayer {
     return this.video.play()
   }
 
+  private scheduleVideoFrameCallback(): void {
+    if (this.destroyed) return
+    const video = this.video
+    if (typeof video.requestVideoFrameCallback !== 'function') return
+    video.requestVideoFrameCallback(() => {
+      if (this.destroyed) return
+      this.drawnFrames += 1
+      this.lastFrameWallMs = performance.now()
+      this.scheduleVideoFrameCallback()
+    })
+  }
+
   append(data: ArrayBuffer): void {
     if (!this.started || this.destroyed) return
     const chunk = new Uint8Array(data)
     const isInit = isInitSegment(chunk)
-    if (isInit) this.videoTrackId = parseVideoTrackId(chunk)
+    if (isInit) {
+      this.videoTrackId = parseVideoTrackId(chunk)
+      this.demuxInit = parseInitSegment(chunk)
+    } else if (this.demuxInit) {
+      try {
+        const samples = parseMediaFragment(chunk, this.demuxInit)
+        const now = performance.now()
+        let newestTimestamp: number | null = null
+        for (const sample of samples) {
+          if (sample.kind !== 'video') continue
+          this.receivedVideoSamples += 1
+          if (newestTimestamp === null || sample.timestampUs > newestTimestamp) {
+            newestTimestamp = sample.timestampUs
+          }
+        }
+        if (newestTimestamp !== null) {
+          this.mediaHistory.push({ wall: now, timestampUs: newestTimestamp })
+          while (this.mediaHistory.length > 2 && now - this.mediaHistory[0].wall > 2000) {
+            this.mediaHistory.shift()
+          }
+        }
+      } catch {
+        this.receivedVideoSamples += 1
+      }
+    } else {
+      this.receivedVideoSamples += 1
+    }
     const isKeyframe = !isInit && isKeyframeFragment(chunk, this.videoTrackId)
 
     if (this.waitingForKeyframe) {
-      if (!isInit && !isKeyframe) return
+      if (!isInit && !isKeyframe) {
+        this.skippedFrames += 1
+        return
+      }
       if (isKeyframe) this.waitingForKeyframe = false
     }
 
@@ -125,6 +178,7 @@ export class MsePlayer implements StreamPlayer {
   private skipPendingFragments(): void {
     this.pendingLiveJump = true
     this.liveJumpArmed = false
+    const beforeCount = this.queue.length
 
     const initChunks = this.queue.filter((chunk) => chunk.isInit)
     const fragments = this.queue.filter((chunk) => !chunk.isInit)
@@ -143,6 +197,7 @@ export class MsePlayer implements StreamPlayer {
       this.queue = initChunks
       this.waitingForKeyframe = true
     }
+    this.skippedFrames += Math.max(0, beforeCount - this.queue.length)
   }
 
   private flush(): void {
@@ -226,6 +281,55 @@ export class MsePlayer implements StreamPlayer {
     }
   }
 
+  getStats(): PlayerStats {
+    let bufferedLagMs: number | null = null
+    const buffered = this.video.buffered
+    if (buffered.length > 0) {
+      const last = buffered.length - 1
+      bufferedLagMs = Math.max(0, (buffered.end(last) - this.video.currentTime) * 1000)
+    }
+    let drawnFrames = this.drawnFrames
+    if (typeof this.video.getVideoPlaybackQuality === 'function') {
+      const quality = this.video.getVideoPlaybackQuality()
+      if (quality.totalVideoFrames > drawnFrames) drawnFrames = quality.totalVideoFrames
+    }
+    const webkitVideo = this.video as HTMLVideoElement & {
+      webkitDecodedFrameCount?: number
+    }
+    if (
+      typeof webkitVideo.webkitDecodedFrameCount === 'number' &&
+      webkitVideo.webkitDecodedFrameCount > drawnFrames
+    ) {
+      drawnFrames = webkitVideo.webkitDecodedFrameCount
+    }
+    if (drawnFrames > this.lastObservedDrawnFrames) {
+      this.lastObservedDrawnFrames = drawnFrames
+      this.lastFrameWallMs = performance.now()
+    }
+    let mediaSpeed: number | null = null
+    if (this.mediaHistory.length >= 2) {
+      const first = this.mediaHistory[0]
+      const last = this.mediaHistory[this.mediaHistory.length - 1]
+      const wallSec = (last.wall - first.wall) / 1000
+      if (wallSec >= 0.5) {
+        mediaSpeed = ((last.timestampUs - first.timestampUs) / 1_000_000) / wallSec
+      }
+    }
+    return {
+      kind: this.kind,
+      receivedVideoSamples: this.receivedVideoSamples,
+      drawnFrames,
+      skippedFrames: this.skippedFrames,
+      decodeQueue: null,
+      decodeLatencyMs: null,
+      frameAgeMs: this.lastFrameWallMs > 0 ? performance.now() - this.lastFrameWallMs : null,
+      bufferedLagMs,
+      audioLeadMs: null,
+      audioDropped: 0,
+      mediaSpeed,
+    }
+  }
+
   reset(): void {
     this.destroyed = true
     this.started = false
@@ -235,6 +339,13 @@ export class MsePlayer implements StreamPlayer {
     this.waitingForKeyframe = false
     this.pendingLiveJump = false
     this.liveJumpArmed = false
+    this.receivedVideoSamples = 0
+    this.drawnFrames = 0
+    this.skippedFrames = 0
+    this.lastFrameWallMs = 0
+    this.demuxInit = null
+    this.mediaHistory.length = 0
+    this.lastObservedDrawnFrames = 0
     this.sourceBuffer = null
     const ms = this.mediaSource
     this.mediaSource = null

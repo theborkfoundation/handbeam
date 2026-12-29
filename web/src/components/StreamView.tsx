@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   Gamepad2,
@@ -13,6 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useHandbeam } from '../lib/useHandbeam'
 import type { ServerEntry, StreamStatus } from '../lib/types'
 import { GamepadOverlay } from './GamepadOverlay'
+import { StatsOverlay } from './StatsOverlay'
 import { TouchLayer } from './TouchLayer'
 
 interface StreamViewProps {
@@ -104,6 +106,7 @@ export function StreamView({ server, onBack }: StreamViewProps) {
   const send = stream.send
   const [showControls, setShowControls] = useState(true)
   const [touchMode, setTouchMode] = useState(true)
+  const [showStats, setShowStats] = useState(true)
   const heldCodes = useRef<Set<string>>(new Set())
   const dpadState = useRef({ up: false, down: false, left: false, right: false })
 
@@ -272,6 +275,15 @@ export function StreamView({ server, onBack }: StreamViewProps) {
           </button>
           <button
             type="button"
+            aria-label={showStats ? 'Hide stream stats' : 'Show stream stats'}
+            title="Stream stats"
+            onClick={() => setShowStats((value) => !value)}
+            className={iconButton(showStats)}
+          >
+            <Activity size={17} />
+          </button>
+          <button
+            type="button"
             aria-label={stream.muted ? 'Enable sound' : 'Mute sound'}
             title={stream.muted ? 'Enable sound' : 'Mute sound'}
             onClick={stream.toggleMute}
@@ -311,6 +323,10 @@ export function StreamView({ server, onBack }: StreamViewProps) {
         )}
 
         {streaming && <GamepadOverlay send={stream.send} visible={showControls} />}
+
+        {streaming && showStats && stream.stats && (
+          <StatsOverlay stats={stream.stats} metadata={metadata} muted={stream.muted} />
+        )}
 
         {isBusy && !streaming && (
           <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">

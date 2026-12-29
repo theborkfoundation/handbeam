@@ -1,6 +1,6 @@
 import { parseInitSegment, parseMediaFragment } from './fmp4demux'
 import type { Mp4Init, Mp4Sample } from './fmp4demux'
-import type { StreamPlayer } from './player'
+import type { PlayerStats, StreamPlayer } from './player'
 import type { StreamMetadata } from './types'
 
 const MAX_VIDEO_DECODE_QUEUE = 2
@@ -10,6 +10,8 @@ const AUDIO_START_MARGIN = 0.005
 const AUDIO_MAX_LEAD = 0.15
 
 export class WebCodecsPlayer implements StreamPlayer {
+  readonly kind = 'webcodecs' as const
+
   static supported(metadata: StreamMetadata): boolean {
     if (
       typeof VideoDecoder === 'undefined' ||
@@ -48,6 +50,14 @@ export class WebCodecsPlayer implements StreamPlayer {
   private destroyed = false
   private started = false
   private failed = false
+  private receivedVideoSamples = 0
+  private drawnFrames = 0
+  private skippedFrames = 0
+  private decodeLatencyMs: number | null = null
+  private readonly decodeStarts = new Map<number, number>()
+  private lastFrameWallMs = 0
+  private audioDropped = 0
+  private readonly mediaHistory: Array<{ wall: number; timestampUs: number }> = []
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -187,23 +197,36 @@ export class WebCodecsPlayer implements StreamPlayer {
   private decodeVideoSample(sample: Mp4Sample): void {
     const decoder = this.videoDecoder
     if (!decoder) return
+    this.receivedVideoSamples += 1
+    const now = performance.now()
     if (sample.timestampUs > this.newestVideoTimestampUs) {
       this.newestVideoTimestampUs = sample.timestampUs
     }
+    this.mediaHistory.push({ wall: now, timestampUs: sample.timestampUs })
+    while (this.mediaHistory.length > 2 && now - this.mediaHistory[0].wall > 2000) {
+      this.mediaHistory.shift()
+    }
 
     if (this.videoAwaitingKeyframe) {
-      if (!sample.isKeyframe) return
+      if (!sample.isKeyframe) {
+        this.skippedFrames += 1
+        return
+      }
       this.videoAwaitingKeyframe = false
     } else if (decoder.decodeQueueSize > MAX_VIDEO_DECODE_QUEUE) {
+      const queued = decoder.decodeQueueSize
       this.restartVideoDecoder()
       if (sample.isKeyframe) {
+        this.skippedFrames += queued
         this.videoAwaitingKeyframe = false
       } else {
+        this.skippedFrames += queued + 1
         return
       }
     }
 
     try {
+      this.decodeStarts.set(sample.timestampUs, performance.now())
       decoder.decode(
         new EncodedVideoChunk({
           type: sample.isKeyframe ? 'key' : 'delta',
@@ -213,10 +236,12 @@ export class WebCodecsPlayer implements StreamPlayer {
         }),
       )
     } catch (error) {
+      this.skippedFrames += 1
       this.videoAwaitingKeyframe = true
       this.restartVideoDecoder()
       if (sample.isKeyframe) {
         try {
+          this.decodeStarts.set(sample.timestampUs, performance.now())
           decoder.decode(
             new EncodedVideoChunk({
               type: 'key',
@@ -238,6 +263,7 @@ export class WebCodecsPlayer implements StreamPlayer {
     const config = this.videoConfig
     if (!decoder || !config) return
     this.videoAwaitingKeyframe = true
+    this.decodeStarts.clear()
     try {
       decoder.reset()
       decoder.configure(config)
@@ -248,15 +274,28 @@ export class WebCodecsPlayer implements StreamPlayer {
 
   private onVideoFrame(frame: VideoFrame): void {
     try {
+      const decodeStart = this.decodeStarts.get(frame.timestamp)
+      if (decodeStart !== undefined) {
+        const elapsed = performance.now() - decodeStart
+        this.decodeStarts.delete(frame.timestamp)
+        this.decodeLatencyMs =
+          this.decodeLatencyMs === null ? elapsed : this.decodeLatencyMs * 0.85 + elapsed * 0.15
+      }
       if (
         this.destroyed ||
         this.newestVideoTimestampUs - frame.timestamp > MAX_VIDEO_SKIP_US
       ) {
+        this.skippedFrames += 1
         return
       }
       const context = this.context
-      if (!context) return
+      if (!context) {
+        this.skippedFrames += 1
+        return
+      }
       context.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height)
+      this.drawnFrames += 1
+      this.lastFrameWallMs = performance.now()
     } finally {
       frame.close()
     }
@@ -305,6 +344,7 @@ export class WebCodecsPlayer implements StreamPlayer {
         when = now + AUDIO_START_MARGIN
       }
       if (when > now + AUDIO_MAX_LEAD) {
+        this.audioDropped += 1
         return
       }
       source.start(when)
@@ -313,6 +353,35 @@ export class WebCodecsPlayer implements StreamPlayer {
       // Ignore an undecodable/malformed audio frame; video continues.
     } finally {
       data.close()
+    }
+  }
+
+  getStats(): PlayerStats {
+    let mediaSpeed: number | null = null
+    if (this.mediaHistory.length >= 2) {
+      const first = this.mediaHistory[0]
+      const last = this.mediaHistory[this.mediaHistory.length - 1]
+      const wallSec = (last.wall - first.wall) / 1000
+      if (wallSec >= 0.5) {
+        mediaSpeed = ((last.timestampUs - first.timestampUs) / 1_000_000) / wallSec
+      }
+    }
+    let audioLeadMs: number | null = null
+    if (this.audioContext) {
+      audioLeadMs = Math.max(0, (this.nextAudioTime - this.audioContext.currentTime) * 1000)
+    }
+    return {
+      kind: this.kind,
+      receivedVideoSamples: this.receivedVideoSamples,
+      drawnFrames: this.drawnFrames,
+      skippedFrames: this.skippedFrames,
+      decodeQueue: this.videoDecoder ? this.videoDecoder.decodeQueueSize : null,
+      decodeLatencyMs: this.decodeLatencyMs,
+      frameAgeMs: this.lastFrameWallMs > 0 ? performance.now() - this.lastFrameWallMs : null,
+      bufferedLagMs: null,
+      audioLeadMs,
+      audioDropped: this.audioDropped,
+      mediaSpeed,
     }
   }
 
@@ -332,6 +401,14 @@ export class WebCodecsPlayer implements StreamPlayer {
     this.newestVideoTimestampUs = 0
     this.nextAudioTime = 0
     this.metadata = null
+    this.receivedVideoSamples = 0
+    this.drawnFrames = 0
+    this.skippedFrames = 0
+    this.decodeLatencyMs = null
+    this.decodeStarts.clear()
+    this.lastFrameWallMs = 0
+    this.audioDropped = 0
+    this.mediaHistory.length = 0
 
     if (this.videoDecoder) {
       try {

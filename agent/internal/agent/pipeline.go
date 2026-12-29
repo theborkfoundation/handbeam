@@ -124,6 +124,7 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 	var frameSrc FrameSource
 	var vinput []string
 	var vfilter []string
+	var rawVideoWallclock bool
 
 	switch cfg.Source {
 	case "wlroots":
@@ -132,13 +133,12 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 			return fmt.Errorf("capture setup: %w", err)
 		}
 		frameSrc = src
+		rawVideoWallclock = true
 		info := src.Info()
 		vinput = []string{
 			"-f", "rawvideo",
 			"-pix_fmt", info.PixFmt,
 			"-s", fmt.Sprintf("%dx%d", info.Width, info.Height),
-			"-r", strconv.Itoa(cfg.FPS),
-			"-i", "pipe:0",
 		}
 	case "kmsdrm":
 		src, err := NewDRMSource(cfg)
@@ -146,6 +146,7 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 			return fmt.Errorf("capture setup: %w", err)
 		}
 		frameSrc = src
+		rawVideoWallclock = true
 		info := src.Info()
 		vinput = []string{
 			"-probesize", "32",
@@ -153,8 +154,6 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 			"-f", "rawvideo",
 			"-pix_fmt", info.PixFmt,
 			"-s", fmt.Sprintf("%dx%d", info.Width, info.Height),
-			"-r", strconv.Itoa(cfg.FPS),
-			"-i", "pipe:0",
 		}
 	case "test":
 		w, h := 640, 480
@@ -168,6 +167,12 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 		}
 	default:
 		return fmt.Errorf("unsupported video source %q", cfg.Source)
+	}
+	if rawVideoWallclock {
+		vinput = append(vinput, "-use_wallclock_as_timestamps", "1")
+	}
+	if frameSrc != nil {
+		vinput = append(vinput, "-i", "pipe:0")
 	}
 	if cfg.Width > 0 && cfg.Height > 0 && cfg.Source != "test" {
 		vfilter = append(vfilter, fmt.Sprintf("scale=%d:%d", cfg.Width, cfg.Height))
@@ -202,7 +207,7 @@ func runPipeline(parent context.Context, cfg *Config, cbs *PipelineCallbacks) er
 	}
 	fragmentDuration := strconv.Itoa(1000000 / cfg.FPS)
 	args = append(args,
-		"-r", strconv.Itoa(cfg.FPS),
+		"-fps_mode", "passthrough",
 		"-g", strconv.Itoa(gop),
 		"-keyint_min", strconv.Itoa(gop),
 		"-sc_threshold", "0",
