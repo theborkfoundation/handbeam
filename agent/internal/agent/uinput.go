@@ -86,9 +86,21 @@ type uinputAbsSetup struct {
 	Absinfo inputAbsInfo
 }
 
+const (
+	uinputAbsCount   = 64
+	uinputEventSize  = 24
+	uinputUserDevLen = 1116
+)
+
 type uinputDevice struct {
-	fd   int
-	name string
+	fd     int
+	name   string
+	id     uinputInputID
+	legacy bool
+	absMin [uinputAbsCount]int32
+	absMax [uinputAbsCount]int32
+	absFuz [uinputAbsCount]int32
+	absFlt [uinputAbsCount]int32
 }
 
 func openUinput(name string, vendor, product, version uint16) (*uinputDevice, error) {
@@ -107,6 +119,13 @@ func openUinput(name string, vendor, product, version uint16) (*uinputDevice, er
 	var errno unix.Errno
 	_, _, errno = unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uiDevSetup, uintptr(unsafe.Pointer(&setup)))
 	if errno != 0 {
+		// UI_DEV_SETUP and UI_ABS_SETUP were added after Linux 4.4. Fall back
+		// to the legacy uinput_user_dev interface on older kernels.
+		if errno == unix.EINVAL || errno == unix.ENOTTY || errno == unix.ENOSYS {
+			dev.legacy = true
+			dev.id = setup.ID
+			return dev, nil
+		}
 		return fail(fmt.Errorf("UI_DEV_SETUP: %w", errno))
 	}
 	return dev, nil
@@ -141,6 +160,16 @@ func (d *uinputDevice) setPropBit(code int) error {
 }
 
 func (d *uinputDevice) setAbsRange(code int, min, max, fuzz, flat int32) error {
+	if d.legacy {
+		if code < 0 || code >= uinputAbsCount {
+			return fmt.Errorf("unsupported ABS code %d", code)
+		}
+		d.absMin[code] = min
+		d.absMax[code] = max
+		d.absFuz[code] = fuzz
+		d.absFlt[code] = flat
+		return nil
+	}
 	abs := uinputAbsSetup{Code: uint16(code), Absinfo: inputAbsInfo{
 		Value:   0,
 		Minimum: min,
@@ -156,7 +185,38 @@ func (d *uinputDevice) setAbsRange(code int, min, max, fuzz, flat int32) error {
 	return nil
 }
 
+func (d *uinputDevice) createLegacy() error {
+	var buf [uinputUserDevLen]byte
+	copy(buf[0:80], d.name)
+	binary.LittleEndian.PutUint16(buf[80:82], d.id.Bustype)
+	binary.LittleEndian.PutUint16(buf[82:84], d.id.Vendor)
+	binary.LittleEndian.PutUint16(buf[84:86], d.id.Product)
+	binary.LittleEndian.PutUint16(buf[86:88], d.id.Version)
+	for i := 0; i < uinputAbsCount; i++ {
+		putI32At := func(offset int, value int32) {
+			binary.LittleEndian.PutUint32(buf[offset+i*4:offset+i*4+4], uint32(value))
+		}
+		putI32At(92, d.absMax[i])
+		putI32At(348, d.absMin[i])
+		putI32At(604, d.absFuz[i])
+		putI32At(860, d.absFlt[i])
+	}
+	n, err := unix.Write(d.fd, buf[:])
+	if err != nil {
+		return fmt.Errorf("legacy uinput setup: %w", err)
+	}
+	if n != len(buf) {
+		return fmt.Errorf("legacy uinput setup: short write %d/%d", n, len(buf))
+	}
+	return nil
+}
+
 func (d *uinputDevice) create() error {
+	if d.legacy {
+		if err := d.createLegacy(); err != nil {
+			return err
+		}
+	}
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(d.fd), uiDevCreate, 0)
 	if errno != 0 {
 		return fmt.Errorf("UI_DEV_CREATE: %w", errno)
@@ -165,7 +225,7 @@ func (d *uinputDevice) create() error {
 }
 
 func (d *uinputDevice) emit(evType, code uint16, value int32) {
-	var buf [24]byte
+	var buf [uinputEventSize]byte
 	// struct input_event: timeval (two 64-bit fields on 64-bit Linux),
 	// then type, code and value.
 	binary.LittleEndian.PutUint16(buf[16:18], evType)
