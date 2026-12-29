@@ -1,0 +1,16 @@
+# Build output
+dist/
+agent/handbeam-agent
+agent/handbeam-agent.exe
+
+# Web
+web/node_modules/
+web/dist/
+web/.vite/
+web/*.tsbuildinfo
+
+# Editors / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
