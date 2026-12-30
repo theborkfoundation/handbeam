@@ -413,6 +413,19 @@ func Down(out io.Writer) error {
 	if err != nil {
 		cfg = DefaultConfig()
 	}
+	tasks, err := activeTaskInfos()
+	if err != nil {
+		return err
+	}
+	if len(tasks) > 0 {
+		fmt.Fprintf(out, "warning: stopping %d active task(s):\n", len(tasks))
+		for _, task := range tasks {
+			fmt.Fprintf(out, "  %s (%s)\n", task.Name, task.Unit)
+		}
+		if err := stopTaskInfos(out, tasks); err != nil {
+			return err
+		}
+	}
 	stoppedAny := false
 	for _, unit := range []string{AgentUnit, VirpipeUnit, SwayUnit} {
 		stopped, err := StopUnit(out, unit)
@@ -438,6 +451,7 @@ func Down(out io.Writer) error {
 	_ = os.Remove(filepath.Join(runtime, derivedVirpipeSock))
 	_ = os.Remove(filepath.Join(runtime, "virpipe"))
 	_ = os.RemoveAll(stateDir())
+	_, _, _ = Systemctl("stop", TaskSlice)
 	if !stoppedAny {
 		fmt.Fprintln(out, "session already stopped")
 	}

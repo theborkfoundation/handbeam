@@ -4,15 +4,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/sys/unix"
 )
 
 type RunOptions struct {
-	NoVirpipe bool
-	DryRun    bool
-	ExtraEnv  []string
+	Name       string
+	Background bool
+	NoVirpipe  bool
+	DryRun     bool
+	ExtraEnv   []string
+}
+
+func printTaskDryRun(out io.Writer, cfg Config, name string, background bool) {
+	mode := "foreground"
+	if background {
+		mode = "background"
+	}
+	props := taskProperties(cfg)
+	limits := "none"
+	if len(props) > 0 {
+		limits = strings.Join(props, ", ")
+	}
+	fmt.Fprintf(out, "# task: %s (%s, %s)\n", name, mode, taskUnitName(name, background))
+	fmt.Fprintf(out, "# limits: %s\n", limits)
 }
 
 func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
@@ -29,6 +45,11 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 		return errors.New("a command is required, e.g.: handbeam-session run -- ./game")
 	}
 	if opts.DryRun {
+		name, err := resolveTaskName(opts.Name, false)
+		if err != nil {
+			return err
+		}
+		printTaskDryRun(out, cfg, name, opts.Background)
 		fmt.Fprintln(out, "# handbeam-session environment")
 		PrintExports(out, envMap, extraKeys)
 		fmt.Fprintln(out, "# command")
@@ -42,10 +63,15 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 	if err != nil {
 		return err
 	}
-	if err := unix.Exec(exe, args, envSlice(envMap)); err != nil {
-		return fmt.Errorf("cannot execute %s: %w", args[0], err)
+	name, err := resolveTaskName(opts.Name, true)
+	if err != nil {
+		return err
 	}
-	return nil
+	command := append([]string{exe}, args[1:]...)
+	if opts.Background {
+		return StartBackgroundTask(out, cfg, name, command, envMap)
+	}
+	return StartForegroundTask(cfg, name, command, envMap)
 }
 
 func Shell(out io.Writer, opts RunOptions) error {
@@ -62,6 +88,11 @@ func Shell(out io.Writer, opts RunOptions) error {
 		shell = "/bin/sh"
 	}
 	if opts.DryRun {
+		name, err := resolveTaskName(opts.Name, false)
+		if err != nil {
+			return err
+		}
+		printTaskDryRun(out, cfg, name, false)
 		fmt.Fprintln(out, "# handbeam-session environment")
 		PrintExports(out, envMap, extraKeys)
 		fmt.Fprintln(out, "# shell")
@@ -75,10 +106,11 @@ func Shell(out io.Writer, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := unix.Exec(exe, []string{shell}, envSlice(envMap)); err != nil {
-		return fmt.Errorf("cannot execute shell %s: %w", shell, err)
+	name, err := resolveTaskName(opts.Name, true)
+	if err != nil {
+		return err
 	}
-	return nil
+	return StartForegroundTask(cfg, name, []string{exe}, envMap)
 }
 
 func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
@@ -94,23 +126,27 @@ func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
 	return nil
 }
 
-func addRunFlags(cmd *cobra.Command, opts *RunOptions) {
+func addRunFlags(cmd *cobra.Command, opts *RunOptions, allowBackground bool) {
+	cmd.Flags().StringVar(&opts.Name, "name", "", "optional task name")
 	cmd.Flags().BoolVar(&opts.NoVirpipe, "no-virpipe", false, "omit virpipe environment for this command")
 	cmd.Flags().StringArrayVar(&opts.ExtraEnv, "env", nil, "add or override KEY=VALUE (repeatable)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "print resolved environment and command")
+	if allowBackground {
+		cmd.Flags().BoolVar(&opts.Background, "background", false, "run as a background systemd service")
+	}
 }
 
 func newRunCommand() *cobra.Command {
 	opts := RunOptions{}
 	cmd := &cobra.Command{
 		Use:   "run [flags] -- <command> [args...]",
-		Short: "Run a command inside the session environment",
+		Short: "Run a command in a session task",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return Run(cmd.OutOrStdout(), opts, args)
 		},
 	}
-	addRunFlags(cmd, &opts)
+	addRunFlags(cmd, &opts, true)
 	cmd.Flags().SetInterspersed(false)
 	return cmd
 }
@@ -119,13 +155,13 @@ func newShellCommand() *cobra.Command {
 	opts := RunOptions{}
 	cmd := &cobra.Command{
 		Use:   "shell [flags]",
-		Short: "Open an interactive shell inside the session environment",
+		Short: "Open an interactive shell in a foreground session task",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return Shell(cmd.OutOrStdout(), opts)
 		},
 	}
-	addRunFlags(cmd, &opts)
+	addRunFlags(cmd, &opts, false)
 	return cmd
 }
 
@@ -228,6 +264,40 @@ func newRestartCommand() *cobra.Command {
 	}
 }
 
+func newTasksCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "tasks",
+		Short: "List active session tasks",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return Tasks(cmd.OutOrStdout())
+		},
+	}
+}
+
+func newKillCommand() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "kill [name]",
+		Short: "Stop a running task or all tasks",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if all && len(args) > 0 {
+				return errors.New("use either a task name or --all")
+			}
+			if !all && len(args) == 0 {
+				return errors.New("task name is required (or use --all)")
+			}
+			if all {
+				return KillAllTasks(cmd.OutOrStdout())
+			}
+			return KillTask(cmd.OutOrStdout(), args[0])
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "stop all running tasks")
+	return cmd
+}
+
 func newConfigCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
@@ -319,6 +389,8 @@ func NewRootCommand() *cobra.Command {
 		newDoctorCommand(),
 		newLogsCommand(),
 		newRestartCommand(),
+		newTasksCommand(),
+		newKillCommand(),
 		newConfigCommand(),
 		newServeSwayCommand(),
 	)

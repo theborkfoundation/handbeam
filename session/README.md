@@ -22,9 +22,15 @@ or copied anywhere on `PATH`.
 ```sh
 handbeam-session up
 handbeam-session run -- ./game
+handbeam-session run --name game -- ./game
+handbeam-session run --background --name server -- ./server
 handbeam-session run --no-virpipe -- ./game
 handbeam-session run --env FOO=bar --dry-run -- ./game
 handbeam-session shell
+handbeam-session shell --name debug
+handbeam-session tasks
+handbeam-session kill game
+handbeam-session kill --all
 handbeam-session down
 handbeam-session env
 handbeam-session status
@@ -88,10 +94,39 @@ handbeam-session run --dry-run -- ./game
 handbeam-session env
 ```
 
+### Tasks
+
+`run` and `shell` execute each invocation as a transient systemd task unit
+under `handbeam-session-tasks.slice`:
+
+- Foreground `run` and all `shell` invocations use a transient `.scope`.
+- `run --background` uses a transient `.service` and returns immediately;
+  output goes to the user journal.
+- `--name <name>` assigns a stable task name. Names use
+  `[A-Za-z0-9][A-Za-z0-9_-]*`; names starting with `anon-` are reserved.
+  A duplicate active name fails before starting:
+
+  ```text
+  error: task "game" is already running (handbeam-task-game.scope)
+  hint: handbeam-session kill game
+  ```
+
+- Without `--name`, an anonymous ID such as `anon-a1b2c3d4` is generated.
+- Task cgroups keep detached children (`setsid`/double-fork) accounted for and
+  killable.
+
+`tasks` lists named and anonymous active tasks with mode, unit, state, PID,
+and command.
+
+`kill <name>` gracefully stops one task scope/service using
+`systemctl --user stop`, which sends SIGTERM and escalates to SIGKILL according
+to systemd's stop timeout. `kill --all` stops all task units. Neither command
+starts or stops Sway, virpipe, or the agent.
+
 ### Other commands
 
-- `down` stops all transient session services and removes signatures and
-  runtime files.
+- `down` prints a warning listing active tasks, stops them first, then stops
+  all transient session services and removes signatures and runtime files.
 - `restart [service]` stops and starts one service, or all enabled services.
 - `status` shows service state, sockets, and health.
 - `doctor` checks prerequisites and session configuration.
@@ -186,7 +221,21 @@ audio_command = ""
 bitrate = ""
 audio_bitrate = ""
 encoder = ""
+
+[tasks]
+memory_max = ""
+cpu_quota = ""
+tasks_max = 0
 ```
+
+Task limits map to systemd properties:
+
+- `tasks.memory_max` -> `MemoryMax=`
+- `tasks.cpu_quota` -> `CPUQuota=`
+- `tasks.tasks_max` -> `TasksMax=`
+
+Empty strings or zero mean no limit. Examples: `memory_max = "2G"`,
+`cpu_quota = "200%"`, `tasks_max = 256`.
 
 Display sources:
 

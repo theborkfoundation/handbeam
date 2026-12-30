@@ -57,10 +57,17 @@ type AgentConfig struct {
 	Encoder      string `toml:"encoder"`
 }
 
+type TasksConfig struct {
+	MemoryMax string `toml:"memory_max"`
+	CPUQuota  string `toml:"cpu_quota"`
+	TasksMax  int    `toml:"tasks_max"`
+}
+
 type Config struct {
 	Display DisplayConfig `toml:"display"`
 	Virpipe VirpipeConfig `toml:"virpipe"`
 	Agent   AgentConfig   `toml:"agent"`
+	Tasks   TasksConfig   `toml:"tasks"`
 }
 
 func DefaultConfig() Config {

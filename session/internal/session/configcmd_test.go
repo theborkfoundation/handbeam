@@ -137,6 +137,11 @@ func TestConfigValidateRejectsInvalidValues(t *testing.T) {
 			edit: func(cfg *Config) { cfg.Agent.Binary = " " },
 			want: "agent.binary",
 		},
+		{
+			name: "tasks max",
+			edit: func(cfg *Config) { cfg.Tasks.TasksMax = -1 },
+			want: "tasks.tasks_max",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -67,6 +67,13 @@ audio_source = "auto"
 # audio_bitrate = "96k"
 # bitrate = "1500k"
 # encoder = "libx264"
+
+[tasks]
+# Optional resource limits for tasks created by run and shell.
+# Empty values or zero mean no limit for that resource.
+# memory_max = "2G"
+# cpu_quota = "200%"
+# tasks_max = 256
 `
 
 func ValidateConfig(cfg Config) error {
@@ -123,6 +130,9 @@ func ValidateConfig(cfg Config) error {
 		if strings.TrimSpace(cfg.Agent.PSKFile) == "" {
 			return errors.New("agent.psk_file must not be empty when agent is enabled")
 		}
+	}
+	if cfg.Tasks.TasksMax < 0 {
+		return fmt.Errorf("tasks.tasks_max must not be negative, got %d", cfg.Tasks.TasksMax)
 	}
 	return nil
 }
