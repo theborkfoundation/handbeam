@@ -31,14 +31,33 @@ const inputClass =
 const labelClass = 'mb-1.5 block font-mono text-[11px] uppercase tracking-[0.14em] text-neutral-500'
 
 const lastUsedFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
   month: 'short',
   day: 'numeric',
   hour: '2-digit',
   minute: '2-digit',
 })
 
-function formatLastUsed(timestamp: number | undefined): string {
+const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'always' })
+
+function formatLastUsed(timestamp: number | undefined, now: number): string {
   if (timestamp === undefined || !Number.isFinite(timestamp)) return 'Never'
+  const elapsedSec = Math.max(0, (now - timestamp) / 1000)
+  if (elapsedSec < 45) return 'just now'
+  if (elapsedSec < 3600) {
+    return relativeTimeFormatter.format(-Math.max(1, Math.floor(elapsedSec / 60)), 'minute')
+  }
+  if (elapsedSec < 86400) {
+    return relativeTimeFormatter.format(-Math.floor(elapsedSec / 3600), 'hour')
+  }
+  if (elapsedSec < 30 * 86400) {
+    return relativeTimeFormatter.format(-Math.floor(elapsedSec / 86400), 'day')
+  }
+  return lastUsedFormatter.format(timestamp)
+}
+
+function formatLastUsedFull(timestamp: number | undefined): string | undefined {
+  if (timestamp === undefined || !Number.isFinite(timestamp)) return undefined
   return lastUsedFormatter.format(timestamp)
 }
 
@@ -75,8 +94,14 @@ export default function App() {
   const [showKey, setShowKey] = useState(false)
   const [formError, setFormError] = useState('')
   const [savingAction, setSavingAction] = useState<'save' | 'connect' | null>(null)
+  const [now, setNow] = useState(() => Date.now())
   const dialogRef = useRef<HTMLFormElement>(null)
   const saveAttemptRef = useRef(0)
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const sortedServers = useMemo(() => servers, [servers])
   const modalVisible = modalOpen && location.pathname === '/'
@@ -326,8 +351,11 @@ export default function App() {
                             <span className="uppercase tracking-[0.12em] text-neutral-600">
                               Last used
                             </span>
-                            <span className="text-neutral-400">
-                              {formatLastUsed(server.lastUsedAt)}
+                            <span
+                              className="text-neutral-400"
+                              title={formatLastUsedFull(server.lastUsedAt)}
+                            >
+                              {formatLastUsed(server.lastUsedAt, now)}
                             </span>
                           </p>
                         </div>
