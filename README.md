@@ -22,6 +22,8 @@ handbeam-agent (single Go binary, plain HTTP/WS on 127.0.0.1:8480)
 ## Components
 
 - `agent/` — Go module producing one static `handbeam-agent` executable.
+- `session/` — Go `handbeam-session` helper for headless Sway sessions,
+  optional shared virpipe, and the agent service.
 - `web/` — Vite + React + TypeScript + Tailwind PWA viewer.
 - `.github/workflows/pages.yml` — builds `web/` and deploys it to GitHub Pages.
 
@@ -61,15 +63,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
   --source wlroots --wayland-display wayland-0
 ```
 
-For example, against the kit's sway VNC kiosk on a Linux host:
+For example, on a headless Linux host, build and install the session helper,
+which generates the agent service and its pre-shared key:
 
 ```sh
-XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-kiosk \
-  ./dist/handbeam-agent-$(go env GOARCH) --listen 127.0.0.1:8480 --psk test \
-  --source wlroots --wayland-display wayland-kiosk --fps 20 \
-  --audio-source command \
-  --audio-command 'ffmpeg -hide_banner -loglevel error -re -f lavfi -i sine=frequency=440:sample_rate=48000 -ac 2 -f s16le -ar 48000 pipe:1'
+make agent session
+install -m 755 dist/handbeam-agent-$(go env GOARCH) ~/handbeam-agent
+./dist/handbeam-session-$(go env GOARCH) install --virpipe
+~/.local/bin/handbeam-session run -- ./game
 ```
+
+Use `--no-virpipe` on hosts without the shared virpipe service. See
+`session/README.md` for configuration, commands, and service details.
 
 Run as root (or with a suitable udev rule) when you want the virtual gamepad
 and touchscreen to be created.
