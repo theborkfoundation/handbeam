@@ -228,6 +228,64 @@ func newRestartCommand() *cobra.Command {
 	}
 }
 
+func newConfigCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Inspect or initialize session configuration",
+		Args:  cobra.NoArgs,
+	}
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "view",
+			Short: "Print the config file path and content",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return ConfigView(cmd.OutOrStdout())
+			},
+		},
+		&cobra.Command{
+			Use:   "example",
+			Short: "Print a commented example config",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return ConfigExample(cmd.OutOrStdout())
+			},
+		},
+		&cobra.Command{
+			Use:   "path",
+			Short: "Print the config file path",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return ConfigPathCommand(cmd.OutOrStdout())
+			},
+		},
+		&cobra.Command{
+			Use:   "validate",
+			Short: "Validate the effective configuration",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return ConfigValidate(cmd.OutOrStdout())
+			},
+		},
+		newConfigInitCommand(),
+	)
+	return cmd
+}
+
+func newConfigInitCommand() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "init",
+		Short: "Create the config file from the example",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return ConfigInit(cmd.OutOrStdout(), force)
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing config after backing it up")
+	return cmd
+}
+
 func newServeSwayCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:    "serve-sway",
@@ -261,6 +319,7 @@ func NewRootCommand() *cobra.Command {
 		newDoctorCommand(),
 		newLogsCommand(),
 		newRestartCommand(),
+		newConfigCommand(),
 		newServeSwayCommand(),
 	)
 	return root

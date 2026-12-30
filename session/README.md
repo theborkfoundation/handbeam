@@ -32,6 +32,11 @@ handbeam-session doctor
 handbeam-session logs [sway|virpipe|agent]
 handbeam-session logs -f agent
 handbeam-session restart [sway|virpipe|agent]
+handbeam-session config view
+handbeam-session config example
+handbeam-session config path
+handbeam-session config validate
+handbeam-session config init [--force]
 ```
 
 ### `up`
@@ -136,8 +141,20 @@ override variables per command.
 
 ## Configuration
 
-Configuration is optional. Without a file, built-in defaults are used. To
-override defaults, create `~/.config/handbeam/session.toml`:
+Configuration is optional. Without a file, built-in defaults are used. The
+config helpers are:
+
+- `config view`: print the config path and raw file contents. If the file is
+  missing, report that built-in defaults are active.
+- `config example`: print the commented example config, which is valid TOML
+  and matches the built-in defaults.
+- `config path`: print only the config file path.
+- `config validate`: parse and validate the effective config without checking
+  host services.
+- `config init`: create the config from the example if missing. Existing files
+  are not overwritten unless `--force` is passed, which first creates a backup.
+
+To override defaults, create `~/.config/handbeam/session.toml`:
 
 ```toml
 [display]
