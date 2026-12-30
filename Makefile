@@ -2,7 +2,7 @@ GO ?= go
 HOST_GOARCH := $(shell $(GO) env GOARCH)
 BUILD_FLAGS := -trimpath -ldflags "-s -w"
 
-.PHONY: agent agent-arm64 session session-arm64 web test-session
+.PHONY: agent agent-arm64 session session-arm64 web test-agent test-session
 
 agent:
 	mkdir -p dist
@@ -19,6 +19,9 @@ session:
 session-arm64:
 	mkdir -p dist
 	cd session && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build $(BUILD_FLAGS) -o ../dist/handbeam-session-arm64 ./cmd/handbeam-session
+
+test-agent:
+	cd agent && $(GO) test ./...
 
 test-session:
 	cd session && $(GO) test ./...

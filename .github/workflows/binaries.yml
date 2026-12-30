@@ -1,0 +1,64 @@
+name: Build Linux binaries
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agent/**'
+      - 'session/**'
+      - 'Makefile'
+      - '.github/workflows/binaries.yml'
+  pull_request:
+    paths:
+      - 'agent/**'
+      - 'session/**'
+      - 'Makefile'
+      - '.github/workflows/binaries.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: |
+            agent/go.sum
+            session/go.sum
+
+      - name: Test agent
+        working-directory: agent
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Test session
+        working-directory: session
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Build binaries
+        run: |
+          make agent agent-arm64 session session-arm64
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: handbeam-linux-binaries
+          path: |
+            dist/handbeam-agent-amd64
+            dist/handbeam-agent-arm64
+            dist/handbeam-session-amd64
+            dist/handbeam-session-arm64
+          if-no-files-found: error
