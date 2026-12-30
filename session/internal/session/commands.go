@@ -90,24 +90,25 @@ func probeAgentHealth(listen string) (bool, string) {
 }
 
 func Status(out io.Writer) error {
-	cfg, _, err := LoadConfig(true)
+	cfg, existed, err := LoadConfig()
 	if err != nil {
 		return err
 	}
 	configFile, _ := ConfigPath()
 	runtime := RuntimeDir()
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
-	}
 	libseat, err := ResolveLibseat(cfg)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "config: %s\n", configFile)
+	configLabel := configFile
+	if !existed {
+		configLabel += " (not present; using defaults)"
+	}
+	fmt.Fprintf(out, "config: %s\n", configLabel)
 	fmt.Fprintf(out, "runtime: %s\n", runtime)
 	fmt.Fprintf(out, "libseat: %s\n", libseat)
 
+	display := waylandDisplay(cfg)
 	waylandState := ServiceState(WaylandUnit)
 	fmt.Fprintf(out, "wayland: %s %s; %s\n", WaylandUnit, waylandState, formatSocket(filepath.Join(runtime, display)))
 
@@ -125,7 +126,10 @@ func Status(out io.Writer) error {
 		if !ok {
 			health = "health unavailable (" + detail + ")"
 		}
-		binary, _ := ExpandPath(cfg.Agent.Binary)
+		binary, resolveErr := ResolveAgentBinary(cfg)
+		if resolveErr != nil {
+			binary = cfg.Agent.Binary
+		}
 		fmt.Fprintf(out, "agent: enabled; %s %s; %s; %s\n", AgentUnit, agentState, binary, health)
 		audioSource := strings.TrimSpace(cfg.Agent.AudioSource)
 		if audioSource == "" {
@@ -173,23 +177,30 @@ func Doctor(out io.Writer) error {
 	}
 
 	configFile, _ := ConfigPath()
-	if _, err := os.Stat(configFile); err != nil {
-		check(false, false, "session config", fmt.Sprintf("%s - run %s install", configFile, ScriptName))
+	cfg, existed, err := LoadConfig()
+	if err != nil {
+		check(false, false, "session config", err.Error())
 		return ErrDoctorFailed
 	}
-	check(true, false, "session config", configFile)
-	cfg, _, err := LoadConfig(true)
-	if err != nil {
-		check(false, false, "session config parse", err.Error())
-		return ErrDoctorFailed
+	if existed {
+		check(true, false, "session config", configFile)
+	} else {
+		check(true, false, "session config", configFile+" (not present; using defaults)")
 	}
 
 	runtime := RuntimeDir()
-	bus := filepath.Join(runtime, "bus")
+	bus := UserBusSocketPath()
 	if _, err := os.Stat(bus); err == nil {
 		check(true, false, "user systemd bus", bus)
 	} else {
 		check(false, false, "user systemd bus", bus+" missing")
+	}
+	for _, tool := range []string{"systemctl", "systemd-run"} {
+		if path, err := exec.LookPath(tool); err == nil {
+			check(true, false, tool, path)
+		} else {
+			check(false, false, tool, "not on PATH")
+		}
 	}
 
 	sway, swayErr := exec.LookPath("sway")
@@ -198,24 +209,34 @@ func Doctor(out io.Writer) error {
 	} else {
 		check(false, false, "sway binary", "not on PATH")
 	}
-	swayConf, _ := ExpandPath(cfg.Session.SwayConfig)
-	if _, err := os.Stat(swayConf); err == nil {
+	swayConf, generatedSway, err := SwayConfigPath(cfg)
+	if err != nil {
+		check(false, false, "sway config", err.Error())
+	} else if generatedSway {
+		info, statErr := os.Stat(runtime)
+		if statErr == nil && info.IsDir() {
+			check(true, false, "sway config", "runtime-generated "+swayConf)
+		} else {
+			check(false, false, "sway config", "runtime directory missing: "+runtime)
+		}
+	} else if _, statErr := os.Stat(swayConf); statErr == nil {
 		check(true, false, "sway config", swayConf)
 	} else {
 		check(false, false, "sway config", swayConf+" missing")
 	}
 
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
-	}
+	display := waylandDisplay(cfg)
 	waylandSocket := filepath.Join(runtime, display)
-	waylandState := ServiceState(WaylandUnit)
-	check(waylandState == "active", false, WaylandUnit, waylandState)
-	if _, err := os.Stat(waylandSocket); err == nil {
-		check(true, false, "Wayland socket", formatSocket(waylandSocket))
+	waylandActive, _ := IsActive(WaylandUnit)
+	if waylandActive {
+		check(true, false, WaylandUnit, ServiceState(WaylandUnit))
+		if _, err := os.Stat(waylandSocket); err == nil {
+			check(true, false, "Wayland socket", formatSocket(waylandSocket))
+		} else {
+			check(false, false, "Wayland socket", formatSocket(waylandSocket))
+		}
 	} else {
-		check(false, false, "Wayland socket", formatSocket(waylandSocket))
+		check(false, true, WaylandUnit, ServiceState(WaylandUnit)+" (run: handbeam-session up)")
 	}
 
 	libseat, err := ResolveLibseat(cfg)
@@ -256,35 +277,35 @@ func Doctor(out io.Writer) error {
 		} else {
 			check(false, false, "virgl_test_server", "not on PATH")
 		}
-		virState := ServiceState(VirpipeUnit)
-		check(virState == "active", false, VirpipeUnit, virState)
-		virSocket := filepath.Join(runtime, derivedVirpipeSock)
-		if _, err := os.Stat(virSocket); err == nil {
-			check(true, false, "virpipe socket", formatSocket(virSocket))
+		virActive, _ := IsActive(VirpipeUnit)
+		if virActive {
+			check(true, false, VirpipeUnit, ServiceState(VirpipeUnit))
+			virSocket := filepath.Join(runtime, derivedVirpipeSock)
+			if _, err := os.Stat(virSocket); err == nil {
+				check(true, false, "virpipe socket", formatSocket(virSocket))
+			} else {
+				check(false, false, "virpipe socket", formatSocket(virSocket))
+			}
 		} else {
-			check(false, false, "virpipe socket", formatSocket(virSocket))
+			check(false, true, VirpipeUnit, ServiceState(VirpipeUnit)+" (run: handbeam-session up)")
 		}
 	} else {
 		fmt.Fprintln(out, "SKIP virpipe (disabled)")
 	}
 
+	binary, resolveErr := ResolveAgentBinary(cfg)
 	if cfg.Agent.Enabled {
-		binary, _ := ExpandPath(cfg.Agent.Binary)
-		if info, err := os.Stat(binary); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+		if resolveErr == nil {
 			check(true, false, "agent binary", binary)
 		} else {
-			check(false, false, "agent binary", binary)
+			check(false, false, "agent binary", resolveErr.Error())
 		}
 		psk, _ := ExpandPath(cfg.Agent.PSKFile)
 		if info, err := os.Stat(psk); err == nil && !info.IsDir() {
 			check(true, false, "agent PSK file", psk)
 		} else {
-			check(false, false, "agent PSK file", psk)
+			check(false, true, "agent PSK file", psk+" (will be generated on first start)")
 		}
-		agentState := ServiceState(AgentUnit)
-		check(agentState == "active", false, AgentUnit, agentState)
-		ok, detail := probeAgentHealth(cfg.Agent.Listen)
-		check(ok, false, "agent health", detail)
 		if ffmpeg, err := exec.LookPath("ffmpeg"); err == nil {
 			check(true, false, "ffmpeg", ffmpeg)
 		} else {
@@ -321,8 +342,27 @@ func Doctor(out io.Writer) error {
 		default:
 			fmt.Fprintf(out, "OK   audio capture - source=%s\n", audioSource)
 		}
+		agentActive, _ := IsActive(AgentUnit)
+		if agentActive {
+			check(true, false, AgentUnit, ServiceState(AgentUnit))
+			ok, detail := probeAgentHealth(cfg.Agent.Listen)
+			check(ok, false, "agent health", detail)
+		} else {
+			check(false, true, AgentUnit, ServiceState(AgentUnit)+" (run: handbeam-session up)")
+		}
 	} else {
+		if resolveErr == nil {
+			check(true, false, "agent binary", binary+" (agent disabled)")
+		} else {
+			check(false, true, "agent binary", resolveErr.Error()+" (agent disabled)")
+		}
 		fmt.Fprintln(out, "SKIP agent (disabled)")
+	}
+
+	for _, legacy := range []string{"sway-vnc-kiosk.service", "wayland-kiosk.service", "virpipe.service", "handbeam-agent.service"} {
+		if active, _ := IsActive(legacy); active {
+			check(false, true, "conflicting persistent unit", legacy+" active; stop and disable it")
+		}
 	}
 
 	if failed {
@@ -348,7 +388,7 @@ func ResolveUnit(name string) (string, error) {
 }
 
 func Logs(service string, follow bool, lines int) error {
-	cfg, _, err := LoadConfig(true)
+	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -384,61 +424,6 @@ func Logs(service string, follow bool, lines int) error {
 	}
 	if err := unix.Exec(journalctl, append([]string{"journalctl"}, args...), UserEnv()); err != nil {
 		return fmt.Errorf("exec journalctl: %w", err)
-	}
-	return nil
-}
-
-func Restart(out io.Writer, service string) error {
-	cfg, _, err := LoadConfig(true)
-	if err != nil {
-		return err
-	}
-	runtime := RuntimeDir()
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
-	}
-	restartUnit := func(unit, socketPath string, timeout time.Duration) error {
-		if !UnitExists(unit) {
-			return fmt.Errorf("%s is not installed; run: %s install", unit, ScriptName)
-		}
-		if err := SystemctlDo(out, "restart", unit); err != nil {
-			return err
-		}
-		if socketPath != "" {
-			if err := WaitForPath(socketPath, timeout, "socket"); err != nil {
-				return err
-			}
-		}
-		fmt.Fprintf(out, "restarted %s\n", unit)
-		return nil
-	}
-	if service != "" {
-		unit, err := ResolveUnit(service)
-		if err != nil {
-			return err
-		}
-		switch unit {
-		case WaylandUnit:
-			return restartUnit(unit, filepath.Join(runtime, display), 15*time.Second)
-		case VirpipeUnit:
-			return restartUnit(unit, filepath.Join(runtime, derivedVirpipeSock), 8*time.Second)
-		default:
-			return restartUnit(unit, "", 0)
-		}
-	}
-	if err := restartUnit(WaylandUnit, filepath.Join(runtime, display), 15*time.Second); err != nil {
-		return err
-	}
-	if cfg.Virpipe.Enabled {
-		if err := restartUnit(VirpipeUnit, filepath.Join(runtime, derivedVirpipeSock), 8*time.Second); err != nil {
-			return err
-		}
-	}
-	if cfg.Agent.Enabled {
-		if err := restartUnit(AgentUnit, "", 0); err != nil {
-			return err
-		}
 	}
 	return nil
 }

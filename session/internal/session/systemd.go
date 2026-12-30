@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -46,11 +46,29 @@ func withEnv(overrides map[string]string) []string {
 	return envSlice(env)
 }
 
+func UserBusSocketPath() string {
+	if address := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); address != "" {
+		for _, entry := range strings.Split(address, ";") {
+			if path, ok := strings.CutPrefix(entry, "unix:path="); ok && path != "" {
+				return path
+			}
+		}
+	}
+	return filepath.Join(RuntimeDir(), "bus")
+}
+
+func UserBusAddress() string {
+	if address := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); address != "" {
+		return address
+	}
+	return "unix:path=" + filepath.Join(RuntimeDir(), "bus")
+}
+
 func UserEnv() []string {
 	runtime := RuntimeDir()
 	return withEnv(map[string]string{
 		"XDG_RUNTIME_DIR":          runtime,
-		"DBUS_SESSION_BUS_ADDRESS": "unix:path=" + runtime + "/bus",
+		"DBUS_SESSION_BUS_ADDRESS": UserBusAddress(),
 	})
 }
 
@@ -88,78 +106,45 @@ func SystemctlDo(out io.Writer, args ...string) error {
 	return nil
 }
 
-func IsActive(unit string) (bool, error) {
+func unitState(unit string) (string, error) {
 	stdout, _, err := Systemctl("is-active", unit)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return strings.TrimSpace(stdout) == "active", nil
+			state := strings.TrimSpace(stdout)
+			if state == "" {
+				state = "inactive"
+			}
+			return state, nil
 		}
-		return false, err
-	}
-	return strings.TrimSpace(stdout) == "active", nil
-}
-
-func ServiceState(unit string) string {
-	stdout, _, err := Systemctl("is-active", unit)
-	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return "unknown"
-		}
+		return "", err
 	}
 	state := strings.TrimSpace(stdout)
 	if state == "" {
+		state = "unknown"
+	}
+	return state, nil
+}
+
+func IsActive(unit string) (bool, error) {
+	state, err := unitState(unit)
+	if err != nil {
+		return false, err
+	}
+	switch state {
+	case "active", "activating", "reloading":
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func ServiceState(unit string) string {
+	state, err := unitState(unit)
+	if err != nil {
 		return "unknown"
 	}
 	return state
-}
-
-func UnitExists(unit string) bool {
-	path, err := UnitPath(unit)
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(path)
-	return err == nil
-}
-
-func StopDisable(out io.Writer, unit string) {
-	if !UnitExists(unit) {
-		active, err := IsActive(unit)
-		if err != nil || !active {
-			return
-		}
-	}
-	_, _, _ = Systemctl("stop", unit)
-	_, _, _ = Systemctl("disable", unit)
-	fmt.Fprintf(out, "stopped and disabled %s\n", unit)
-}
-
-func EnsureLinger(out io.Writer) {
-	current, err := user.Current()
-	if err != nil {
-		fmt.Fprintln(out, "warning: cannot determine current user for linger check")
-		return
-	}
-	username := current.Username
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	probe := exec.CommandContext(ctx, "loginctl", "show-user", username, "-p", "Linger", "--value")
-	probe.Env = os.Environ()
-	output, err := probe.Output()
-	if err == nil && strings.TrimSpace(string(output)) == "yes" {
-		fmt.Fprintf(out, "linger already enabled for %s\n", username)
-		return
-	}
-	fmt.Fprintf(out, "enabling linger for %s\n", username)
-	enableCtx, enableCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer enableCancel()
-	enable := exec.CommandContext(enableCtx, "loginctl", "enable-linger", username)
-	enable.Env = os.Environ()
-	if err := enable.Run(); err != nil {
-		fmt.Fprintf(out, "warning: could not enable linger; run: sudo loginctl enable-linger %s\n", username)
-	}
 }
 
 func WaitForPath(path string, timeout time.Duration, label string) error {
@@ -173,18 +158,93 @@ func WaitForPath(path string, timeout time.Duration, label string) error {
 	return fmt.Errorf("%s did not appear at %s within %s\ncheck: %s logs", label, path, timeout, ScriptName)
 }
 
-func DaemonReload(out io.Writer) error {
-	return SystemctlDo(out, "daemon-reload")
+func StartTransientUnit(unit, description, restart string, command []string) error {
+	if len(command) == 0 {
+		return fmt.Errorf("no command for %s", unit)
+	}
+	runtime := RuntimeDir()
+	attempt := func() (string, error) {
+		args := []string{
+			"--user",
+			"--quiet",
+			"--collect",
+			"--unit=" + unit,
+			"--description=" + description,
+		}
+		if restart != "" {
+			args = append(args,
+				"--property=Restart="+restart,
+				"--property=RestartSec=2",
+			)
+		}
+		args = append(args,
+			"--setenv=XDG_RUNTIME_DIR="+runtime,
+			"--setenv=DBUS_SESSION_BUS_ADDRESS="+UserBusAddress(),
+		)
+		if home, homeErr := HomeDir(); homeErr == nil {
+			args = append(args, "--setenv=HOME="+home)
+		}
+		if configHome := os.Getenv("XDG_CONFIG_HOME"); configHome != "" {
+			args = append(args, "--setenv=XDG_CONFIG_HOME="+configHome)
+		}
+		args = append(args, "--")
+		args = append(args, command...)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "systemd-run", args...)
+		cmd.Env = UserEnv()
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("systemd-run --user --unit=%s timed out", unit)
+		}
+		if err != nil {
+			detail := strings.TrimSpace(stderr.String())
+			if detail == "" {
+				detail = strings.TrimSpace(stdout.String())
+			}
+			if detail == "" {
+				detail = err.Error()
+			}
+			return detail, err
+		}
+		return "", nil
+	}
+	detail, err := attempt()
+	if err == nil {
+		return nil
+	}
+	if active, activeErr := IsActive(unit); activeErr == nil && active {
+		return nil
+	}
+	// A failed or inactive transient unit may still be loaded briefly (for
+	// example after a restart). Clear it and retry once.
+	_, _, _ = Systemctl("reset-failed", unit)
+	_, _, _ = Systemctl("stop", unit)
+	time.Sleep(100 * time.Millisecond)
+	detail, err = attempt()
+	if err == nil {
+		return nil
+	}
+	if active, activeErr := IsActive(unit); activeErr == nil && active {
+		return nil
+	}
+	return fmt.Errorf("systemd-run --user --unit=%s failed: %s", unit, detail)
 }
 
-func EnableUnit(out io.Writer, unit string) error {
-	return SystemctlDo(out, "enable", unit)
-}
-
-func RestartUnit(out io.Writer, unit string) error {
-	return SystemctlDo(out, "restart", unit)
-}
-
-func StartUnit(out io.Writer, unit string) error {
-	return SystemctlDo(out, "start", unit)
+func StopUnit(out io.Writer, unit string) (bool, error) {
+	active, err := IsActive(unit)
+	if err != nil {
+		return false, err
+	}
+	if !active {
+		return false, nil
+	}
+	if err := SystemctlDo(out, "stop", unit); err != nil {
+		return false, err
+	}
+	_, _, _ = Systemctl("reset-failed", unit)
+	return true, nil
 }

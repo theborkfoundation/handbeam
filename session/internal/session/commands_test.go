@@ -31,13 +31,20 @@ func TestFormatSocketMissing(t *testing.T) {
 	}
 }
 
-func TestCLIDryRunAndEnv(t *testing.T) {
-	_, runtime := tempHome(t)
-	cfg := DefaultConfig()
-	cfg.Virpipe.Enabled = true
-	if _, err := WriteConfigFile(&strings.Builder{}, cfg); err != nil {
+func writeTestConfig(t *testing.T, home string, content string) {
+	t.Helper()
+	dir := filepath.Join(home, ".config", "handbeam")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "session.toml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLIDryRunAndEnv(t *testing.T) {
+	home, runtime := tempHome(t)
+	writeTestConfig(t, home, "[virpipe]\nenabled = true\n")
 	var out bytes.Buffer
 	root := NewRootCommand()
 	root.SetOut(&out)
@@ -76,6 +83,29 @@ func TestCLIDryRunAndEnv(t *testing.T) {
 	}
 }
 
+func TestCLIHasNoInstallAndHasUpDown(t *testing.T) {
+	root := NewRootCommand()
+	for _, sub := range root.Commands() {
+		if sub.Name() == "install" {
+			t.Fatal("install command should be removed")
+		}
+	}
+	for _, want := range []string{"run", "shell", "up", "down", "env", "status", "doctor", "logs", "restart"} {
+		cmd, _, err := root.Find([]string{want})
+		if err != nil || cmd.Name() != want {
+			t.Errorf("missing command %q", want)
+		}
+	}
+	runCmd, _, _ := root.Find([]string{"run"})
+	if runCmd.Flags().Lookup("no-start") != nil {
+		t.Fatal("--no-start flag should be removed: run never starts services")
+	}
+	upCmd, _, _ := root.Find([]string{"up"})
+	if upCmd.Flags().NFlag() != 0 {
+		t.Fatal("up should not take flags")
+	}
+}
+
 func TestRunRejectsMissingCommand(t *testing.T) {
 	_, _ = tempHome(t)
 	var out bytes.Buffer
@@ -87,26 +117,12 @@ func TestRunRejectsMissingCommand(t *testing.T) {
 	}
 }
 
-func TestServeWaylandRejectsRoot(t *testing.T) {
+func TestServeWaylandRejectsInvalidDisplay(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("test must run as non-root")
 	}
-	// Verify that display validation rejects path-like display names on a temp config.
-	_, _ = tempHome(t)
-	cfg := DefaultConfig()
-	cfg.Session.WaylandDisplay = "../bad"
-	cfg.Agent.Enabled = false
-	if _, err := WriteConfigFile(&strings.Builder{}, cfg); err != nil {
-		t.Fatal(err)
-	}
-	// Provide a fake sway config so we reach display validation.
-	swayConf, err := EnsureSwayConfig(&strings.Builder{}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(swayConf); err != nil {
-		t.Fatal(err)
-	}
+	home, _ := tempHome(t)
+	writeTestConfig(t, home, "[session]\nwayland_display = \"../bad\"\n")
 	if err := ServeWayland(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid [session] wayland_display") {
 		t.Fatalf("expected invalid display error, got %v", err)
 	}

@@ -7,26 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
-
-func SystemdArg(value string) string {
-	if value == "" {
-		return `""`
-	}
-	escaped := strings.ReplaceAll(value, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	escaped = strings.ReplaceAll(escaped, "%", "%%")
-	escaped = strings.ReplaceAll(escaped, "$", "$$")
-	if strings.ContainsAny(value, " \t\r\n\"'\\;#") {
-		return `"` + escaped + `"`
-	}
-	return escaped
-}
 
 func RenderSwayConfig(cfg Config) string {
 	width := cfg.Session.Width
@@ -41,37 +28,39 @@ func RenderSwayConfig(cfg Config) string {
 		generatedSwayHeader, width, height)
 }
 
-func EnsureSwayConfig(out io.Writer, cfg Config) (string, error) {
-	path, err := ExpandPath(cfg.Session.SwayConfig)
-	if err != nil {
-		return "", fmt.Errorf("resolve sway config path: %w", err)
+func SwayConfigPath(cfg Config) (string, bool, error) {
+	value := strings.TrimSpace(cfg.Session.SwayConfig)
+	if value == "" {
+		return filepath.Join(RuntimeDir(), "handbeam-session", "sway.conf"), true, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	path, err := ExpandPath(value)
+	if err != nil {
+		return "", false, fmt.Errorf("resolve sway config path: %w", err)
+	}
+	return path, false, nil
+}
+
+func EnsureSwayConfig(cfg Config) (string, error) {
+	path, generated, err := SwayConfigPath(cfg)
+	if err != nil {
 		return "", err
 	}
-	desired := RenderSwayConfig(cfg)
-	data, err := os.ReadFile(path)
-	if err == nil {
-		current := string(data)
-		if strings.HasPrefix(current, generatedSwayHeader) && current != desired {
-			if err := os.WriteFile(path, []byte(desired), 0o644); err != nil {
-				return "", err
-			}
-			_ = os.Chmod(path, 0o644)
-			fmt.Fprintf(out, "updated generated %s\n", path)
-		} else if !strings.HasPrefix(current, generatedSwayHeader) {
-			fmt.Fprintf(out, "keeping existing %s\n", path)
+	if !generated {
+		info, statErr := os.Stat(path)
+		if statErr != nil || info.IsDir() {
+			return "", fmt.Errorf("sway config not found: %s", path)
 		}
 		return path, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("read sway config %s: %w", path, err)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
 	}
-	if err := os.WriteFile(path, []byte(desired), 0o644); err != nil {
+	_ = os.Chmod(dir, 0o700)
+	if err := os.WriteFile(path, []byte(RenderSwayConfig(cfg)), 0o644); err != nil {
 		return "", err
 	}
 	_ = os.Chmod(path, 0o644)
-	fmt.Fprintf(out, "wrote %s\n", path)
 	return path, nil
 }
 
@@ -95,48 +84,40 @@ func ResolveLibseat(cfg Config) (string, error) {
 	}
 }
 
-func RenderWaylandUnit() string {
-	return fmt.Sprintf(`[Unit]
-Description=Wayland kiosk compositor (Sway headless)
-After=dbus.service
-
-[Service]
-Type=simple
-ExecStart=%%h/.local/bin/%s serve-wayland
-Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-`, ScriptName)
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
-func RenderVirpipeUnit(server string) string {
-	return fmt.Sprintf(`[Unit]
-Description=VirGL test server (shared virpipe endpoint)
-
-[Service]
-Type=simple
-RuntimeDirectory=virpipe
-RuntimeDirectoryMode=0700
-ExecStartPre=-/bin/rm -f %%t/%s
-ExecStart=%s --use-egl-surfaceless --socket-path=%%t/%s
-Restart=always
-RestartSec=1
-
-[Install]
-WantedBy=default.target
-`, derivedVirpipeSock, SystemdArg(server), derivedVirpipeSock)
+func ResolveAgentBinary(cfg Config) (string, error) {
+	raw := strings.TrimSpace(cfg.Agent.Binary)
+	if raw == "" {
+		return "", errors.New("agent binary path is empty")
+	}
+	if raw == "~" || strings.HasPrefix(raw, "~/") || strings.ContainsRune(raw, '/') {
+		path, err := ExpandPath(raw)
+		if err != nil {
+			return "", fmt.Errorf("agent binary path: %w", err)
+		}
+		if !isExecutableFile(path) {
+			return "", fmt.Errorf("agent binary not found or not executable: %s", path)
+		}
+		return path, nil
+	}
+	if path, err := ExpandPath(raw); err == nil && isExecutableFile(path) {
+		return path, nil
+	}
+	path, err := exec.LookPath(raw)
+	if err != nil {
+		return "", fmt.Errorf("agent binary not found or not executable: %s", raw)
+	}
+	return path, nil
 }
 
-func AgentCommand(cfg Config) ([]string, error) {
+func AgentCommand(cfg Config, binary string) ([]string, error) {
 	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
 	if display == "" {
 		display = "wayland-kiosk"
-	}
-	binary, err := ExpandPath(cfg.Agent.Binary)
-	if err != nil {
-		return nil, fmt.Errorf("agent binary path: %w", err)
 	}
 	pskFile, err := ExpandPath(cfg.Agent.PSKFile)
 	if err != nil {
@@ -150,9 +131,13 @@ func AgentCommand(cfg Config) ([]string, error) {
 	if audioSource == "" {
 		audioSource = "auto"
 	}
+	listen := strings.TrimSpace(cfg.Agent.Listen)
+	if listen == "" {
+		listen = "[::]:8480"
+	}
 	cmd := []string{
 		binary,
-		"--listen", strings.TrimSpace(cfg.Agent.Listen),
+		"--listen", listen,
 		"--psk-file", pskFile,
 		"--source", "wlroots",
 		"--wayland-display", display,
@@ -176,66 +161,6 @@ func AgentCommand(cfg Config) ([]string, error) {
 		}
 	}
 	return cmd, nil
-}
-
-func RenderAgentUnit(cfg Config) (string, error) {
-	cmd, err := AgentCommand(cfg)
-	if err != nil {
-		return "", err
-	}
-	parts := make([]string, len(cmd))
-	for i, arg := range cmd {
-		parts[i] = SystemdArg(arg)
-	}
-	return fmt.Sprintf(`[Unit]
-Description=Handbeam remote screen, audio and input agent
-After=%s
-Wants=%s
-
-[Service]
-Type=simple
-ExecStart=%s
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-`, WaylandUnit, WaylandUnit, strings.Join(parts, " ")), nil
-}
-
-func UnitPath(name string) (string, error) {
-	dir, err := UnitDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, name), nil
-}
-
-func WriteUnit(out io.Writer, name, content string) (bool, error) {
-	path, err := UnitPath(name)
-	if err != nil {
-		return false, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, err
-	}
-	if old, err := os.ReadFile(path); err == nil {
-		if string(old) == content {
-			fmt.Fprintf(out, "unit unchanged: %s\n", path)
-			return false, nil
-		}
-		backup, err := backupFile(path)
-		if err != nil {
-			return false, fmt.Errorf("backup %s: %w", path, err)
-		}
-		fmt.Fprintf(out, "updating %s (previous copy: %s)\n", path, backup)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return false, err
-	}
-	_ = os.Chmod(path, 0o644)
-	fmt.Fprintf(out, "wrote %s\n", path)
-	return true, nil
 }
 
 func EnsurePSKFile(out io.Writer, cfg Config) (string, error) {

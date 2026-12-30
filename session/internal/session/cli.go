@@ -10,14 +10,13 @@ import (
 )
 
 type RunOptions struct {
-	NoStart   bool
 	NoVirpipe bool
 	DryRun    bool
 	ExtraEnv  []string
 }
 
 func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
-	cfg, _, err := LoadConfig(true)
+	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -36,7 +35,7 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 		fmt.Fprintln(out, ShellJoin(args))
 		return nil
 	}
-	if err := PrepareSession(out, cfg, opts.NoVirpipe, opts.NoStart); err != nil {
+	if err := ValidateSession(cfg); err != nil {
 		return err
 	}
 	exe, err := ResolveExecutable(args[0], envMap)
@@ -50,7 +49,7 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 }
 
 func Shell(out io.Writer, opts RunOptions) error {
-	cfg, _, err := LoadConfig(true)
+	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -69,7 +68,7 @@ func Shell(out io.Writer, opts RunOptions) error {
 		fmt.Fprintln(out, ShellQuote(shell))
 		return nil
 	}
-	if err := PrepareSession(out, cfg, opts.NoVirpipe, opts.NoStart); err != nil {
+	if err := ValidateSession(cfg); err != nil {
 		return err
 	}
 	exe, err := ResolveExecutable(shell, envMap)
@@ -83,7 +82,7 @@ func Shell(out io.Writer, opts RunOptions) error {
 }
 
 func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
-	cfg, _, err := LoadConfig(true)
+	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -95,55 +94,8 @@ func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
 	return nil
 }
 
-func newInstallCommand() *cobra.Command {
-	var (
-		virpipeFlag   bool
-		noVirpipeFlag bool
-		agentFlag     bool
-		noAgentFlag   bool
-		libseatFlag   string
-	)
-	cmd := &cobra.Command{
-		Use:   "install",
-		Short: "Install or update config, units and services",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts := InstallOptions{}
-			if cmd.Flags().Changed("virpipe") {
-				value := virpipeFlag
-				opts.Virpipe = &value
-			}
-			if cmd.Flags().Changed("no-virpipe") {
-				value := !noVirpipeFlag
-				opts.Virpipe = &value
-			}
-			if cmd.Flags().Changed("agent") {
-				value := agentFlag
-				opts.Agent = &value
-			}
-			if cmd.Flags().Changed("no-agent") {
-				value := !noAgentFlag
-				opts.Agent = &value
-			}
-			if cmd.Flags().Changed("libseat") {
-				opts.Libseat = libseatFlag
-			}
-			return Install(cmd.OutOrStdout(), opts)
-		},
-	}
-	cmd.Flags().BoolVar(&virpipeFlag, "virpipe", false, "enable the shared virpipe service")
-	cmd.Flags().BoolVar(&noVirpipeFlag, "no-virpipe", false, "disable the shared virpipe service")
-	cmd.Flags().BoolVar(&agentFlag, "agent", false, "enable the Handbeam agent service")
-	cmd.Flags().BoolVar(&noAgentFlag, "no-agent", false, "disable the Handbeam agent service")
-	cmd.Flags().StringVar(&libseatFlag, "libseat", "", "libseat backend: auto, seatd or builtin")
-	cmd.MarkFlagsMutuallyExclusive("virpipe", "no-virpipe")
-	cmd.MarkFlagsMutuallyExclusive("agent", "no-agent")
-	return cmd
-}
-
 func addRunFlags(cmd *cobra.Command, opts *RunOptions) {
-	cmd.Flags().BoolVar(&opts.NoStart, "no-start", false, "do not start inactive user services")
-	cmd.Flags().BoolVar(&opts.NoVirpipe, "no-virpipe", false, "omit virpipe environment even if enabled")
+	cmd.Flags().BoolVar(&opts.NoVirpipe, "no-virpipe", false, "omit virpipe environment for this command")
 	cmd.Flags().StringArrayVar(&opts.ExtraEnv, "env", nil, "add or override KEY=VALUE (repeatable)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "print resolved environment and command")
 }
@@ -239,6 +191,28 @@ func newLogsCommand() *cobra.Command {
 	return cmd
 }
 
+func newUpCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "up",
+		Short: "Start or reconcile enabled transient session services",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return Up(cmd.OutOrStdout())
+		},
+	}
+}
+
+func newDownCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "down",
+		Short: "Stop all transient session services",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return Down(cmd.OutOrStdout())
+		},
+	}
+}
+
 func newRestartCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart [service]",
@@ -249,7 +223,7 @@ func newRestartCommand() *cobra.Command {
 			if len(args) == 1 {
 				service = args[0]
 			}
-			return Restart(cmd.OutOrStdout(), service)
+			return RestartSession(cmd.OutOrStdout(), service)
 		},
 	}
 }
@@ -272,11 +246,16 @@ func NewRootCommand() *cobra.Command {
 		Version:       Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Example: "  handbeam-session up\n" +
+			"  handbeam-session run -- ./game\n" +
+			"  handbeam-session down\n" +
+			"  handbeam-session status",
 	}
 	root.AddCommand(
-		newInstallCommand(),
 		newRunCommand(),
 		newShellCommand(),
+		newUpCommand(),
+		newDownCommand(),
 		newEnvCommand(),
 		newStatusCommand(),
 		newDoctorCommand(),

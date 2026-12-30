@@ -1,15 +1,8 @@
 # handbeam-session
 
-`handbeam-session` replaces the separate `sway-vnc-kiosk` and `virpipe`
-launchers with one session helper for headless Wayland hosts.
-
-It manages:
-
-- Sway headless compositor service (`wayland-kiosk.service`), without VNC.
-- Optional shared virpipe service (`virpipe.service`).
-- Optional Handbeam agent service (`handbeam-agent.service`).
-- A single user configuration at `~/.config/handbeam/session.toml`.
-- One command runner that injects the correct XDG, Wayland and GPU environment.
+`handbeam-session` runs a headless Sway session, an optional shared virpipe
+server, and the Handbeam agent on demand as transient systemd user units. It
+does not require an install step or persistent unit files.
 
 ## Build
 
@@ -21,54 +14,18 @@ make session-arm64    # cross-compile for aarch64 -> dist/handbeam-session-arm64
 make test-session
 ```
 
-The utility is a static Go binary and only needs Linux, systemd user units and
-the runtime tools it invokes (`systemctl`, `loginctl`, `journalctl`, `sway`,
-and optionally `virgl_test_server`).
+The utility is a static Go binary. It can be run directly from the repository
+or copied anywhere on `PATH`.
 
-## Install
-
-Run `install` as the session user, not with `sudo`:
+## Usage
 
 ```sh
-./dist/handbeam-session-$(go env GOARCH) install --virpipe
-```
-
-On a host without virpipe:
-
-```sh
-./dist/handbeam-session-$(go env GOARCH) install --no-virpipe
-```
-
-The installer copies itself to `~/.local/bin/handbeam-session`, writes the
-configuration and units, enables lingering if needed, reloads the user systemd
-manager, and starts the enabled services. It does not require root for these
-user-level files.
-
-Before enabling the agent, install the agent binary at `~/handbeam-agent` (or
-set `agent.binary` in the config). If `agent.psk_file` does not exist, install
-generates a random key there with mode `0600`.
-
-The installer does not migrate the old `sway-vnc-kiosk.service`. Stop and
-disable that service before switching hosts, and remove any old VNC-specific
-files manually. VNC is not part of this session manager.
-
-System prerequisites are:
-
-- `sway` and a working wlroots headless/GLES2 setup.
-- `seatd` (preferred) or a working libseat builtin setup. With
-  `libseat_backend = "auto"`, the utility uses `seatd` when
-  `/run/seatd.sock` is accessible, otherwise `builtin`.
-- `virgl_test_server` when virpipe is enabled.
-- `ffmpeg` and `pactl` for agent streaming/audio when the agent is enabled.
-- `/dev/uinput` access for virtual input devices.
-
-## Commands
-
-```sh
+handbeam-session up
 handbeam-session run -- ./game
 handbeam-session run --no-virpipe -- ./game
 handbeam-session run --env FOO=bar --dry-run -- ./game
 handbeam-session shell
+handbeam-session down
 handbeam-session env
 handbeam-session status
 handbeam-session doctor
@@ -77,10 +34,63 @@ handbeam-session logs -f agent
 handbeam-session restart [wayland|virpipe|agent]
 ```
 
-`run` and `shell` automatically resolve and start inactive user services,
-wait for the Wayland/virpipe sockets, and then execute the command. Use
-`--no-start` to require already-running services. `run --dry-run` prints the
-managed environment and command without starting services.
+### `up`
+
+`up` is the only command that starts, stops, or restarts session services. It
+takes no arguments or service options; `~/.config/handbeam/session.toml` (with
+built-in defaults for omitted fields) is the only source of truth.
+
+`up` reconciles the session:
+
+- Starts missing enabled services.
+- Restarts active services when their configuration or binary changed.
+- Stops transient services that are active but disabled in config.
+- Leaves already-correct services alone.
+- Waits for sockets and agent health.
+
+It is idempotent. Running `up` again with unchanged config and binaries does
+not restart anything.
+
+### `run` and `shell`
+
+`run` and `shell` never start, stop, or restart services. They require `up` to
+have been run first and validate that:
+
+- Every enabled service is active.
+- Disabled services are not still active.
+- Active services match the current config and binary signatures.
+- Sockets exist and agent health responds.
+
+If the session is not running or is out of date, they fail with an actionable
+message:
+
+```text
+error: session is not running (handbeam-session-wayland.service is inactive)
+run `handbeam-session up` first
+```
+
+```text
+error: session is out of date (handbeam-session-agent.service configuration changed)
+run `handbeam-session up` first
+```
+
+Dry-run output does not require the session to be up:
+
+```sh
+handbeam-session run --dry-run -- ./game
+handbeam-session env
+```
+
+### Other commands
+
+- `down` stops all transient session services and removes signatures and
+  runtime files.
+- `restart [service]` stops and starts one service, or all enabled services.
+- `status` shows service state, sockets, and health.
+- `doctor` checks prerequisites and session configuration.
+- `logs` shows user journal logs for the transient units.
+
+## Environment
 
 The command environment includes:
 
@@ -98,12 +108,29 @@ GALLIUM_DRIVER=virpipe
 VTEST_SOCKET_NAME=/run/user/<uid>/virpipe/vtest.sock
 ```
 
-`--no-virpipe` removes those two variables for commands that should use the
-host GPU directly. Use `--env KEY=VALUE` to add or override variables.
+`--no-virpipe` is a command-only environment opt-out. It omits those two
+variables for the launched command but does not change service state; the
+configured session still requires `up`. Use `--env KEY=VALUE` to add or
+override variables per command.
+
+## Requirements
+
+- A reachable systemd user manager with `systemctl`, `systemd-run` and
+  `journalctl`.
+- `sway` and a working wlroots headless/GLES2 setup.
+- `seatd` (preferred) or a working libseat builtin setup. With
+  `libseat_backend = "auto"`, the utility uses `seatd` when
+  `/run/seatd.sock` is accessible, otherwise `builtin`.
+- `virgl_test_server` when virpipe is enabled.
+- `ffmpeg` and `pactl` for agent streaming/audio when the agent is enabled.
+- `/dev/uinput` access for virtual input devices.
+- For services to remain alive after SSH/logout on a headless host,
+  `loginctl enable-linger <user>` is still recommended.
 
 ## Configuration
 
-The installer creates `~/.config/handbeam/session.toml`. Defaults:
+Configuration is optional. Without a file, built-in defaults are used. To
+override defaults, create `~/.config/handbeam/session.toml`:
 
 ```toml
 [session]
@@ -113,7 +140,7 @@ height = 480
 renderer = "gles2"
 backends = "headless,libinput"
 libseat_backend = "auto"
-sway_config = "~/.config/handbeam/sway.conf"
+sway_config = ""
 
 [virpipe]
 enabled = false
@@ -132,36 +159,44 @@ audio_bitrate = ""
 encoder = ""
 ```
 
-Edit the configuration and run `install` again to apply changes, or use
-`restart` for service-only restarts. The installer keeps generated service
-units and state under `~/.local/state/handbeam-session` to avoid unnecessary
-restarts when nothing changed.
+Notes:
 
-`sway.conf` is generated only if it is missing; if it starts with
-`# Generated by handbeam-session.`, changing `width` or `height` updates it.
-A custom `sway.conf` is left untouched.
+- `session.sway_config` defaults to an empty string, which generates the sway
+  config at `$XDG_RUNTIME_DIR/handbeam-session/sway.conf` on `up`. Set it to a
+  path to use your own sway config instead.
+- `agent.psk_file` is created automatically with a random key and mode `0600`
+  the first time `up` starts the agent.
+- `agent.binary` may be a path or a command name on `PATH`.
+- `virpipe.enabled` is `false` by default. Set it to `true` on hosts where
+  `virgl_test_server` is available.
+- Service-defining settings are taken only from this file. Use `up` to apply
+  changes; `run` and `shell` only validate the running session.
 
-## Files
+## Transient units and signatures
 
-- `~/.local/bin/handbeam-session` — installed CLI binary.
-- `~/.config/handbeam/session.toml` — session configuration.
-- `~/.config/handbeam/sway.conf` — generated or custom sway config.
-- `~/.config/handbeam/psk` — agent pre-shared key (default path).
-- `~/.config/systemd/user/wayland-kiosk.service`
-- `~/.config/systemd/user/virpipe.service` — when enabled.
-- `~/.config/systemd/user/handbeam-agent.service` — when enabled.
-- `~/.local/state/handbeam-session/` — applied hashes for restart decisions.
+The user units are named:
+
+- `handbeam-session-wayland.service`
+- `handbeam-session-virpipe.service`
+- `handbeam-session-agent.service`
+
+They are launched with `systemd-run --user --collect` and are not present after
+`down`, logout, or reboot. Signatures for the desired service definitions are
+stored under `$XDG_RUNTIME_DIR/handbeam-session/` so `run` can detect stale
+services and `up` can reconcile them.
 
 Logs are in the user journal:
 
 ```sh
-journalctl --user -u wayland-kiosk.service -u virpipe.service -u handbeam-agent.service
+journalctl --user -u handbeam-session-wayland.service \
+  -u handbeam-session-virpipe.service \
+  -u handbeam-session-agent.service
 ```
 
-## Restart safety
+## Legacy units
 
-`install` only restarts the Wayland service when its unit, the CLI binary, the
-session config, or `sway.conf` changed, and only restarts virpipe/agent when
-their unit, feature state, or binary changed. It records applied hashes under
-`~/.local/state/handbeam-session`. Switching virpipe or agent off stops and
-disables that service without removing the generated unit file.
+This utility does not manage or migrate old persistent units. Before switching
+a host, stop and disable any old `sway-vnc-kiosk.service`,
+`wayland-kiosk.service`, `virpipe.service`, or `handbeam-agent.service` user
+units. `handbeam-session doctor` warns if a conflicting persistent unit is
+active.

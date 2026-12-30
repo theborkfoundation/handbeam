@@ -3,7 +3,6 @@ package session
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -25,6 +24,21 @@ func tempHome(t *testing.T) (home, runtime string) {
 	return home, runtime
 }
 
+func TestLoadConfigMissingUsesDefaults(t *testing.T) {
+	_, _ = tempHome(t)
+	cfg, existed, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existed {
+		t.Fatal("expected no config file")
+	}
+	defaults := DefaultConfig()
+	if cfg != defaults {
+		t.Fatalf("expected defaults:\nwant %+v\ngot  %+v", defaults, cfg)
+	}
+}
+
 func TestLoadConfigPartialPreservesDefaults(t *testing.T) {
 	home, _ := tempHome(t)
 	dir := filepath.Join(home, ".config", "handbeam")
@@ -35,7 +49,7 @@ func TestLoadConfigPartialPreservesDefaults(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "session.toml"), []byte(partial), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, existed, err := LoadConfig(true)
+	cfg, existed, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,36 +70,17 @@ func TestLoadConfigPartialPreservesDefaults(t *testing.T) {
 	}
 }
 
-func TestConfigRoundTrip(t *testing.T) {
-	_, _ = tempHome(t)
-	cfg := DefaultConfig()
-	cfg.Virpipe.Enabled = true
-	cfg.Session.WaylandDisplay = "wayland-test"
-	cfg.Agent.AudioSource = "pulse"
-	cfg.Agent.AudioDevice = "sink.monitor"
-	changed, err := WriteConfigFile(&strings.Builder{}, cfg)
-	if err != nil {
+func TestLoadConfigInvalidTOML(t *testing.T) {
+	home, _ := tempHome(t)
+	dir := filepath.Join(home, ".config", "handbeam")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !changed {
-		t.Fatal("expected config file to be written")
-	}
-	loaded, existed, err := LoadConfig(true)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "session.toml"), []byte("not = [valid"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !existed {
-		t.Fatal("expected config file to exist")
-	}
-	if loaded != cfg {
-		t.Fatalf("round-trip mismatch:\nwant %+v\ngot  %+v", cfg, loaded)
-	}
-	changed, err = WriteConfigFile(&strings.Builder{}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed {
-		t.Fatal("expected second write to be unchanged")
+	if _, _, err := LoadConfig(); err == nil {
+		t.Fatal("expected parse error")
 	}
 }
 

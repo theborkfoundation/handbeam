@@ -50,7 +50,7 @@ func ServeWayland(out io.Writer) error {
 	if os.Geteuid() == 0 {
 		return errors.New("serve-wayland must run as the session user, not root")
 	}
-	cfg, _, err := LoadConfig(true)
+	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -66,12 +66,9 @@ func ServeWayland(out io.Writer) error {
 	if err != nil {
 		return errors.New("sway not found")
 	}
-	swayConf, err := ExpandPath(cfg.Session.SwayConfig)
+	swayConf, err := EnsureSwayConfig(cfg)
 	if err != nil {
 		return err
-	}
-	if _, err := os.Stat(swayConf); err != nil {
-		return fmt.Errorf("sway config not found: %s", swayConf)
 	}
 	alias := filepath.Join(runtime, display)
 	if _, err := os.Lstat(alias); err == nil {
@@ -114,6 +111,7 @@ func ServeWayland(out io.Writer) error {
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 	finished := false
+	var socketName string
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigCh)
@@ -140,9 +138,12 @@ func ServeWayland(out io.Writer) error {
 		if info, err := os.Lstat(alias); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			_ = os.Remove(alias)
 		}
+		if socketName != "" {
+			_ = os.Remove(filepath.Join(runtime, socketName))
+			_ = os.Remove(filepath.Join(runtime, socketName+".lock"))
+		}
 	}()
 
-	var socketName string
 	deadline := time.Now().Add(15 * time.Second)
 	for socketName == "" {
 		if time.Now().After(deadline) {

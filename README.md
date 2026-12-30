@@ -63,17 +63,20 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
   --source wlroots --wayland-display wayland-0
 ```
 
-For example, on a headless Linux host, build and install the session helper,
-which generates the agent service and its pre-shared key:
+For example, on a headless Linux host, build the agent and session helper,
+place the agent binary, and run through the lazy session helper:
 
 ```sh
 make agent session
 install -m 755 dist/handbeam-agent-$(go env GOARCH) ~/handbeam-agent
-./dist/handbeam-session-$(go env GOARCH) install --virpipe
-~/.local/bin/handbeam-session run -- ./game
+./dist/handbeam-session-$(go env GOARCH) up
+./dist/handbeam-session-$(go env GOARCH) run -- ./game
 ```
 
-Use `--no-virpipe` on hosts without the shared virpipe service. See
+`handbeam-session up` reconciles transient Wayland, optional virpipe, and
+agent user services from `~/.config/handbeam/session.toml`; no install step or
+persistent units are required. `run` requires the session to be up first.
+Enable virpipe in the config file on hosts that have it. See
 `session/README.md` for configuration, commands, and service details.
 
 Run as root (or with a suitable udev rule) when you want the virtual gamepad

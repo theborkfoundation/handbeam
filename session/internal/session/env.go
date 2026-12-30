@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func BuildSessionEnv(cfg Config, noVirpipe bool, extraEnv []string) (map[string]string, []string, error) {
@@ -17,7 +16,7 @@ func BuildSessionEnv(cfg Config, noVirpipe bool, extraEnv []string) (map[string]
 	}
 	env := environMap()
 	env["XDG_RUNTIME_DIR"] = runtime
-	env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtime + "/bus"
+	env["DBUS_SESSION_BUS_ADDRESS"] = UserBusAddress()
 	env["WAYLAND_DISPLAY"] = display
 	env["XDG_SESSION_TYPE"] = "wayland"
 
@@ -140,45 +139,4 @@ func ResolveExecutable(exe string, env map[string]string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("command not found: %s", exe)
-}
-
-func PrepareSession(out io.Writer, cfg Config, noVirpipe, noStart bool) error {
-	runtime := RuntimeDir()
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
-	}
-	waylandSocket := filepath.Join(runtime, display)
-	virpipeEnabled := cfg.Virpipe.Enabled && !noVirpipe
-
-	ensureUnit := func(unit, socketPath, label string, timeout time.Duration) error {
-		active, err := IsActive(unit)
-		if err != nil {
-			return err
-		}
-		if !active {
-			if noStart {
-				return fmt.Errorf("%s is not active; start it or omit --no-start\nhint: %s status", unit, ScriptName)
-			}
-			if !UnitExists(unit) {
-				return fmt.Errorf("%s is not installed; run: %s install", unit, ScriptName)
-			}
-			fmt.Fprintf(out, "starting %s\n", unit)
-			if err := StartUnit(out, unit); err != nil {
-				return err
-			}
-		}
-		return WaitForPath(socketPath, timeout, label)
-	}
-
-	if err := ensureUnit(WaylandUnit, waylandSocket, "Wayland socket", 12*time.Second); err != nil {
-		return err
-	}
-	if virpipeEnabled {
-		virpipeSocket := filepath.Join(runtime, derivedVirpipeSock)
-		if err := ensureUnit(VirpipeUnit, virpipeSocket, "virpipe socket", 8*time.Second); err != nil {
-			return err
-		}
-	}
-	return nil
 }
