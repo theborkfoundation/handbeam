@@ -24,6 +24,17 @@ func TestAgentHealthURL(t *testing.T) {
 	}
 }
 
+func TestJournalctlArgsScope(t *testing.T) {
+	user := journalctlArgs(unitScopeUser, []string{SwayUnit}, true, 50)
+	if got := strings.Join(user, " "); got != "--user -u "+SwayUnit+" -n 50 -f" {
+		t.Fatalf("user journal args = %q", got)
+	}
+	system := journalctlArgs(unitScopeSystem, []string{AgentUnit}, false, -1)
+	if got := strings.Join(system, " "); got != "--system -u "+AgentUnit {
+		t.Fatalf("system journal args = %q", got)
+	}
+}
+
 func TestFormatSocketMissing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing")
 	if got := formatSocket(path); !strings.HasSuffix(got, "(missing)") {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -164,6 +165,98 @@ func ensureVirpipe(out io.Writer, cfg Config) error {
 	return nil
 }
 
+func agentUnitScope(cfg Config) (unitScope, error) {
+	privilege, err := AgentPrivilege(cfg)
+	if err != nil {
+		return "", err
+	}
+	if privilege == AgentPrivilegeCapSysAdmin {
+		return unitScopeSystem, nil
+	}
+	return unitScopeUser, nil
+}
+
+func agentServiceState(cfg Config) string {
+	scope, err := agentUnitScope(cfg)
+	if err != nil {
+		return "unknown"
+	}
+	return serviceStateInScope(scope, AgentUnit)
+}
+
+func currentUserIdentity() (string, string, error) {
+	current, err := user.Current()
+	if err != nil {
+		return "", "", fmt.Errorf("resolve current user: %w", err)
+	}
+	if strings.TrimSpace(current.Username) == "" {
+		return "", "", errors.New("current user name is empty")
+	}
+	group, err := user.LookupGroupId(current.Gid)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve primary group %s: %w", current.Gid, err)
+	}
+	if strings.TrimSpace(group.Name) == "" {
+		return "", "", errors.New("current group name is empty")
+	}
+	return current.Username, group.Name, nil
+}
+
+func capabilityAgentEnvironment() (map[string]string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return nil, err
+	}
+	env := map[string]string{
+		"HOME":                     home,
+		"XDG_RUNTIME_DIR":          RuntimeDir(),
+		"DBUS_SESSION_BUS_ADDRESS": UserBusAddress(),
+	}
+	if configHome := os.Getenv("XDG_CONFIG_HOME"); configHome != "" {
+		env["XDG_CONFIG_HOME"] = configHome
+	}
+	for _, key := range []string{"PULSE_SERVER", "PULSE_COOKIE"} {
+		if value := os.Getenv(key); value != "" {
+			env[key] = value
+		}
+	}
+	return env, nil
+}
+
+func startCapabilityAgentUnit(command []string) error {
+	username, group, err := currentUserIdentity()
+	if err != nil {
+		return err
+	}
+	env, err := capabilityAgentEnvironment()
+	if err != nil {
+		return fmt.Errorf("build capability agent environment: %w", err)
+	}
+	return StartSystemTransientUnit(SystemTransientUnitOptions{
+		Unit:                 AgentUnit,
+		Description:          "Handbeam remote screen, audio and input agent",
+		Restart:              "on-failure",
+		Command:              command,
+		User:                 username,
+		Group:                group,
+		AmbientCapabilities:  []string{"CAP_SYS_ADMIN"},
+		BoundingCapabilities: []string{"CAP_SYS_ADMIN"},
+		Environment:          env,
+	})
+}
+
+func stopOppositeAgentScope(out io.Writer, scope unitScope) error {
+	other := oppositeScope(scope)
+	stopped, err := stopUnitInScope(out, other, AgentUnit)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		fmt.Fprintf(out, "stopped %s (%s scope; agent privilege changed)\n", AgentUnit, scopeLabel(other))
+	}
+	return nil
+}
+
 func waitAgentHealth(cfg Config, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	lastDetail := ""
@@ -192,7 +285,14 @@ func ensureAgent(out io.Writer, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	active, err := IsActive(AgentUnit)
+	scope, err := agentUnitScope(cfg)
+	if err != nil {
+		return err
+	}
+	if err := stopOppositeAgentScope(out, scope); err != nil {
+		return err
+	}
+	active, err := isActiveInScope(scope, AgentUnit)
 	if err != nil {
 		return err
 	}
@@ -207,14 +307,18 @@ func ensureAgent(out io.Writer, cfg Config) error {
 		}
 	}
 	if restart {
-		if _, err := StopUnit(out, AgentUnit); err != nil {
+		if _, err := stopUnitInScope(out, scope, AgentUnit); err != nil {
 			return err
 		}
 		removeSignature(agentSignatureFile)
 	}
 	if !active || restart {
 		fmt.Fprintf(out, "starting %s\n", AgentUnit)
-		if err := StartTransientUnit(AgentUnit, "Handbeam remote screen, audio and input agent", "on-failure", command); err != nil {
+		if scope == unitScopeSystem {
+			if err := startCapabilityAgentUnit(command); err != nil {
+				return err
+			}
+		} else if err := StartTransientUnit(AgentUnit, "Handbeam remote screen, audio and input agent", "on-failure", command); err != nil {
 			return err
 		}
 		if err := waitAgentHealth(cfg, 8*time.Second); err != nil {
@@ -260,11 +364,17 @@ func stopDisabledServices(out io.Writer, cfg Config) error {
 		_ = os.Remove(filepath.Join(RuntimeDir(), "virpipe"))
 	}
 	if !cfg.Agent.Enabled {
-		stopped, err := StopUnit(out, AgentUnit)
-		if err != nil {
-			return err
+		stoppedAny := false
+		for _, scope := range []unitScope{unitScopeUser, unitScopeSystem} {
+			stopped, err := stopUnitInScope(out, scope, AgentUnit)
+			if err != nil {
+				return err
+			}
+			if stopped {
+				stoppedAny = true
+			}
 		}
-		if stopped {
+		if stoppedAny {
 			fmt.Fprintf(out, "stopped %s (disabled)\n", AgentUnit)
 		}
 		removeSignature(agentSignatureFile)
@@ -307,6 +417,14 @@ func ValidateSession(cfg Config) error {
 	if err != nil {
 		return err
 	}
+	agentScope, err := agentUnitScope(cfg)
+	if err != nil {
+		return err
+	}
+	privilege, err := AgentPrivilege(cfg)
+	if err != nil {
+		return err
+	}
 	inactive := []string{}
 	swayActive, err := IsActive(SwayUnit)
 	if err != nil {
@@ -322,12 +440,17 @@ func ValidateSession(cfg Config) error {
 	if cfg.Virpipe.Enabled && !virpipeActive {
 		inactive = append(inactive, VirpipeUnit+" is inactive")
 	}
-	agentActive, err := IsActive(AgentUnit)
+	agentActive, err := isActiveInScope(agentScope, AgentUnit)
+	if err != nil {
+		return err
+	}
+	agentOtherScope := oppositeScope(agentScope)
+	agentOtherActive, err := isActiveInScope(agentOtherScope, AgentUnit)
 	if err != nil {
 		return err
 	}
 	if cfg.Agent.Enabled && !agentActive {
-		inactive = append(inactive, AgentUnit+" is inactive")
+		inactive = append(inactive, fmt.Sprintf("%s (%s scope) is inactive", AgentUnit, scopeLabel(agentScope)))
 	}
 	if len(inactive) > 0 {
 		return sessionNotReadyError(fmt.Sprintf("session is not running (%s)", strings.Join(inactive, ", ")))
@@ -342,6 +465,13 @@ func ValidateSession(cfg Config) error {
 	}
 	if !cfg.Agent.Enabled && agentActive {
 		stale = append(stale, AgentUnit+" is active but agent is disabled")
+	}
+	if agentOtherActive {
+		if cfg.Agent.Enabled {
+			stale = append(stale, fmt.Sprintf("%s is active as a %s unit but agent.privilege is %s", AgentUnit, scopeLabel(agentOtherScope), privilege))
+		} else {
+			stale = append(stale, fmt.Sprintf("%s is active as a %s unit but agent is disabled", AgentUnit, scopeLabel(agentOtherScope)))
+		}
 	}
 	if source == "managed-sway" {
 		swaySig, _, err := swaySpec(cfg)
@@ -426,8 +556,23 @@ func Down(out io.Writer) error {
 			return err
 		}
 	}
-	stoppedAny := false
-	for _, unit := range []string{AgentUnit, VirpipeUnit, SwayUnit} {
+	stoppedAny, agentStopped := false, false
+	for _, scope := range []unitScope{unitScopeUser, unitScopeSystem} {
+		stopped, err := stopUnitInScope(out, scope, AgentUnit)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			agentStopped = true
+		}
+	}
+	if agentStopped {
+		fmt.Fprintf(out, "stopped %s\n", AgentUnit)
+		stoppedAny = true
+	} else {
+		fmt.Fprintf(out, "not running %s\n", AgentUnit)
+	}
+	for _, unit := range []string{VirpipeUnit, SwayUnit} {
 		stopped, err := StopUnit(out, unit)
 		if err != nil {
 			return err
@@ -491,7 +636,11 @@ func restartAgent(out io.Writer, cfg Config) error {
 	if !cfg.Agent.Enabled {
 		return errors.New("agent is disabled in session config")
 	}
-	if _, err := StopUnit(out, AgentUnit); err != nil {
+	scope, err := agentUnitScope(cfg)
+	if err != nil {
+		return err
+	}
+	if _, err := stopUnitInScope(out, scope, AgentUnit); err != nil {
 		return err
 	}
 	removeSignature(agentSignatureFile)

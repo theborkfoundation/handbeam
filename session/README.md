@@ -1,8 +1,10 @@
 # handbeam-session
 
 `handbeam-session` manages a headless Sway session, an optional shared virpipe
-server, and the Handbeam agent on demand as transient systemd user units. It
-does not require an install step or persistent unit files.
+server, and the Handbeam agent on demand as transient systemd units. Sway and
+virpipe use the user manager. The agent normally uses the user manager too,
+and can optionally use a transient system unit with `CAP_SYS_ADMIN`. It does
+not require an install step or persistent unit files.
 
 ## Build
 
@@ -134,9 +136,11 @@ starts or stops Sway, virpipe, or the agent.
 - `down` prints a warning listing active tasks, stops them first, then stops
   all transient session services and removes signatures and runtime files.
 - `restart [service]` stops and starts one service, or all enabled services.
-- `status` shows service state, sockets, and health.
-- `doctor` checks prerequisites and session configuration.
-- `logs` shows user journal logs for the transient units.
+- `status` shows service state, sockets, health, and the agent privilege mode.
+- `doctor` checks prerequisites, session configuration, and sudo access when
+  capability mode is enabled.
+- `logs` shows journal logs for the transient units, using system journal logs
+  for a capability-mode agent.
 
 ## Environment
 
@@ -177,6 +181,9 @@ override variables per command.
 - `virgl_test_server` when virpipe is enabled.
 - `ffmpeg` and `pactl` for agent streaming/audio when the agent is enabled.
 - `/dev/uinput` access for virtual input devices.
+- For `agent.privilege = "cap_sys_admin"`: `sudo`, passwordless sudo access to
+  `systemd-run --system`, `systemctl --system`, and `journalctl`, and a running
+  systemd system manager.
 - For services to remain alive after SSH/logout on a headless host,
   `loginctl enable-linger <user>` is still recommended.
 
@@ -218,6 +225,7 @@ enabled = false
 
 [agent]
 enabled = true
+privilege = "user"
 binary = "~/handbeam-agent"
 listen = "[::]:8480"
 psk_file = "~/.config/handbeam/psk"
@@ -262,6 +270,22 @@ Display sources:
   `--source kmsdrm --kms-device <display.kmsdrm.device>`. `run` does not inject Wayland
   environment variables.
 
+Agent privilege modes:
+
+- `user` (default): launch the agent as a transient unit under the current
+  user's systemd manager, as the current user.
+- `cap_sys_admin`: launch the agent as a transient unit under the system
+  systemd manager, still running with the current user's UID and primary group,
+  but with ambient and bounding capabilities limited to `CAP_SYS_ADMIN`. This
+  is useful on kernels where direct DRM framebuffer capture requires
+  `CAP_SYS_ADMIN` even though the agent otherwise runs as an unprivileged user.
+  The launch uses `sudo -n systemd-run --system` and lifecycle operations use
+  `sudo -n systemctl --system`. `up` passes the current user's `HOME`,
+  `XDG_RUNTIME_DIR`, D-Bus session address, and any set `XDG_CONFIG_HOME`,
+  `PULSE_SERVER`, and `PULSE_COOKIE` variables into the unit. Switching between
+  privilege modes stops the agent unit in the old scope before starting the
+  new one.
+
 Other notes:
 
 - `agent.psk_file` is created automatically with a random key and mode `0600`
@@ -274,23 +298,29 @@ Other notes:
 
 ## Transient units and signatures
 
-The user units are named:
+The transient units are named:
 
-- `handbeam-session-sway.service` (only with `display.source = managed-sway`)
-- `handbeam-session-virpipe.service`
-- `handbeam-session-agent.service`
+- `handbeam-session-sway.service` (user manager, only with
+  `display.source = managed-sway`)
+- `handbeam-session-virpipe.service` (user manager)
+- `handbeam-session-agent.service` (user manager by default, or system manager
+  with `agent.privilege = "cap_sys_admin"`)
 
-They are launched with `systemd-run --user --collect` and are not present after
-`down`, logout, or reboot. Signatures for the desired service definitions are
-stored under `$XDG_RUNTIME_DIR/handbeam-session/` so `run` can detect stale
-services and `up` can reconcile them.
+They are launched with `systemd-run --user --collect` for user units and
+`sudo -n systemd-run --system --collect` for a capability-mode agent, and are
+not present after `down`, logout, or reboot. Signatures for the desired service
+definitions are stored under `$XDG_RUNTIME_DIR/handbeam-session/` so `run` can
+detect stale services and `up` can reconcile them. The signature includes the
+agent privilege mode.
 
-Logs are in the user journal:
+Logs for user units are in the user journal; capability-mode agent logs are in
+the system journal. `handbeam-session logs agent` selects the correct journal
+and escalates with `sudo -n` for the system unit:
 
 ```sh
 journalctl --user -u handbeam-session-sway.service \
-  -u handbeam-session-virpipe.service \
-  -u handbeam-session-agent.service
+  -u handbeam-session-virpipe.service
+sudo journalctl -u handbeam-session-agent.service
 ```
 
 ## Legacy units
@@ -298,5 +328,5 @@ journalctl --user -u handbeam-session-sway.service \
 This utility does not manage or migrate old persistent units. Before switching
 a host, stop and disable any old `sway-vnc-kiosk.service`,
 `wayland-kiosk.service`, `virpipe.service`, or `handbeam-agent.service` user
-units. `handbeam-session doctor` warns if a conflicting persistent unit is
-active.
+units, and any old persistent system `handbeam-agent.service` unit.
+`handbeam-session doctor` warns if a conflicting persistent unit is active.

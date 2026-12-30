@@ -118,6 +118,11 @@ func TestConfigValidateRejectsInvalidValues(t *testing.T) {
 			want: "libseat_backend",
 		},
 		{
+			name: "agent privilege",
+			edit: func(cfg *Config) { cfg.Agent.Privilege = "root" },
+			want: "agent.privilege",
+		},
+		{
 			name: "fps",
 			edit: func(cfg *Config) { cfg.Agent.FPS = 99 },
 			want: "agent.fps",

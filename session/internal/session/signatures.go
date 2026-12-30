@@ -162,11 +162,16 @@ func agentSpec(cfg Config) (string, []string, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	privilege, err := AgentPrivilege(cfg)
+	if err != nil {
+		return "", nil, err
+	}
 	signature := hashParts(
 		strings.Join(command, "\x00"),
 		binaryIdentity,
 		pskPath,
 		string(pskData),
+		privilege,
 	)
 	return signature, command, nil
 }

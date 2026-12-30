@@ -100,6 +100,10 @@ func Status(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	privilege, err := AgentPrivilege(cfg)
+	if err != nil {
+		return err
+	}
 	configLabel := configFile
 	if !existed {
 		configLabel += " (not present; using defaults)"
@@ -143,7 +147,7 @@ func Status(out io.Writer) error {
 	}
 
 	if cfg.Agent.Enabled {
-		agentState := ServiceState(AgentUnit)
+		agentState := agentServiceState(cfg)
 		ok, detail := probeAgentHealth(cfg.Agent.Listen)
 		health := "health ok " + detail
 		if !ok {
@@ -153,7 +157,7 @@ func Status(out io.Writer) error {
 		if resolveErr != nil {
 			binary = cfg.Agent.Binary
 		}
-		fmt.Fprintf(out, "agent: enabled; %s %s; %s; %s\n", AgentUnit, agentState, binary, health)
+		fmt.Fprintf(out, "agent: enabled; privilege %s; %s %s; %s; %s\n", privilege, AgentUnit, agentState, binary, health)
 		audioSource := strings.TrimSpace(cfg.Agent.AudioSource)
 		if audioSource == "" {
 			audioSource = "auto"
@@ -210,6 +214,12 @@ func Doctor(out io.Writer) error {
 	} else {
 		check(true, false, "session config", configFile+" (not present; using defaults)")
 	}
+	privilege, privilegeErr := AgentPrivilege(cfg)
+	if privilegeErr == nil {
+		check(true, false, "agent privilege", privilege)
+	} else {
+		check(false, false, "agent privilege", privilegeErr.Error())
+	}
 
 	runtime := RuntimeDir()
 	bus := UserBusSocketPath()
@@ -223,6 +233,23 @@ func Doctor(out io.Writer) error {
 			check(true, false, tool, path)
 		} else {
 			check(false, false, tool, "not on PATH")
+		}
+	}
+	if privilegeErr == nil && privilege == AgentPrivilegeCapSysAdmin {
+		if sudoPath, err := exec.LookPath("sudo"); err == nil {
+			check(true, false, "sudo", sudoPath)
+			_, stderr, err := runCommandWithEnv(os.Environ(), 5*time.Second, sudoPath, "-n", "true")
+			if err == nil {
+				check(true, false, "passwordless sudo", "available for systemd-run --system and systemctl --system")
+			} else {
+				detail := strings.TrimSpace(stderr)
+				if detail == "" {
+					detail = err.Error()
+				}
+				check(false, false, "passwordless sudo", detail)
+			}
+		} else {
+			check(false, false, "sudo", "not on PATH (required for agent.privilege = cap_sys_admin)")
 		}
 	}
 
@@ -392,13 +419,18 @@ func Doctor(out io.Writer) error {
 		default:
 			fmt.Fprintf(out, "OK   audio capture - source=%s\n", audioSource)
 		}
-		agentActive, _ := IsActive(AgentUnit)
+		agentScope, scopeErr := agentUnitScope(cfg)
+		if scopeErr != nil {
+			agentScope = unitScopeUser
+		}
+		agentActive, _ := isActiveInScope(agentScope, AgentUnit)
+		agentState := serviceStateInScope(agentScope, AgentUnit)
 		if agentActive {
-			check(true, false, AgentUnit, ServiceState(AgentUnit))
+			check(true, false, AgentUnit, agentState+" ("+scopeLabel(agentScope)+" scope)")
 			ok, detail := probeAgentHealth(cfg.Agent.Listen)
 			check(ok, false, "agent health", detail)
 		} else {
-			check(false, true, AgentUnit, ServiceState(AgentUnit)+" (run: handbeam-session up)")
+			check(false, true, AgentUnit, agentState+" ("+scopeLabel(agentScope)+" scope; run: handbeam-session up)")
 		}
 	} else {
 		if resolveErr == nil {
@@ -413,6 +445,9 @@ func Doctor(out io.Writer) error {
 		if active, _ := IsActive(legacy); active {
 			check(false, true, "conflicting persistent unit", legacy+" active; stop and disable it")
 		}
+	}
+	if active, _ := isActiveInScope(unitScopeSystem, "handbeam-agent.service"); active {
+		check(false, true, "conflicting persistent system unit", "handbeam-agent.service active; stop and disable it")
 	}
 
 	if failed {
@@ -435,6 +470,35 @@ func ResolveUnit(name string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown service %q (use sway, virpipe, agent or a unit name)", name)
 	}
+}
+
+func journalctlArgs(scope unitScope, units []string, follow bool, lines int) []string {
+	args := []string{"--" + string(scope)}
+	for _, unit := range units {
+		args = append(args, "-u", unit)
+	}
+	if lines >= 0 {
+		args = append(args, "-n", fmt.Sprintf("%d", lines))
+	}
+	if follow {
+		args = append(args, "-f")
+	}
+	return args
+}
+
+func journalCommand(scope unitScope, args []string) (string, []string, []string, error) {
+	journalctl, err := exec.LookPath("journalctl")
+	if err != nil {
+		return "", nil, nil, errors.New("journalctl not found")
+	}
+	if scope == unitScopeSystem {
+		sudo, err := exec.LookPath("sudo")
+		if err != nil {
+			return "", nil, nil, errors.New("sudo not found (required for system journal logs)")
+		}
+		return sudo, append([]string{"sudo", "-n", journalctl}, args...), os.Environ(), nil
+	}
+	return journalctl, append([]string{"journalctl"}, args...), UserEnv(), nil
 }
 
 func Logs(service string, follow bool, lines int) error {
@@ -464,22 +528,63 @@ func Logs(service string, follow bool, lines int) error {
 			units = append(units, AgentUnit)
 		}
 	}
-	args := []string{"--user"}
+	userUnits := []string{}
+	systemUnits := []string{}
 	for _, unit := range units {
-		args = append(args, "-u", unit)
+		scope := unitScopeUser
+		if unit == AgentUnit {
+			agentScope, err := agentUnitScope(cfg)
+			if err != nil {
+				return err
+			}
+			scope = agentScope
+		}
+		if scope == unitScopeSystem {
+			systemUnits = append(systemUnits, unit)
+		} else {
+			userUnits = append(userUnits, unit)
+		}
 	}
-	if lines >= 0 {
-		args = append(args, "-n", fmt.Sprintf("%d", lines))
+	if len(userUnits) > 0 && len(systemUnits) > 0 && follow {
+		return errors.New("cannot follow user and system units together; specify a service")
 	}
-	if follow {
-		args = append(args, "-f")
+	type logGroup struct {
+		scope unitScope
+		units []string
 	}
-	journalctl, err := exec.LookPath("journalctl")
-	if err != nil {
-		return errors.New("journalctl not found")
+	groups := []logGroup{}
+	if len(userUnits) > 0 || len(units) == 0 {
+		groups = append(groups, logGroup{scope: unitScopeUser, units: userUnits})
 	}
-	if err := unix.Exec(journalctl, append([]string{"journalctl"}, args...), UserEnv()); err != nil {
-		return fmt.Errorf("exec journalctl: %w", err)
+	if len(systemUnits) > 0 {
+		groups = append(groups, logGroup{scope: unitScopeSystem, units: systemUnits})
+	}
+	if len(groups) == 1 {
+		group := groups[0]
+		args := journalctlArgs(group.scope, group.units, follow, lines)
+		path, argv, env, err := journalCommand(group.scope, args)
+		if err != nil {
+			return err
+		}
+		if err := unix.Exec(path, argv, env); err != nil {
+			return fmt.Errorf("exec journalctl: %w", err)
+		}
+		return nil
+	}
+	for _, group := range groups {
+		args := journalctlArgs(group.scope, group.units, false, lines)
+		path, argv, env, err := journalCommand(group.scope, args)
+		if err != nil {
+			return err
+		}
+		cmd := exec.Command(path, argv[1:]...)
+		cmd.Env = env
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

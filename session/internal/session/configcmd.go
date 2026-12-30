@@ -49,6 +49,12 @@ enabled = false
 # Start the Handbeam agent and wait for its health endpoint.
 enabled = true
 
+# Agent privilege mode:
+#   user          - run under the current user's systemd manager (default)
+#   cap_sys_admin - run as the current user under the system systemd manager
+#                   with CAP_SYS_ADMIN (requires passwordless sudo)
+privilege = "user"
+
 # Agent executable: absolute path, ~/path, or a command on PATH.
 binary = "~/handbeam-agent"
 
@@ -117,6 +123,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if source == "kmsdrm" && strings.TrimSpace(cfg.Display.KMSDRM.Device) == "" {
 		return errors.New("display.kmsdrm.device must not be empty")
+	}
+	if _, err := AgentPrivilege(cfg); err != nil {
+		return err
 	}
 	if cfg.Agent.FPS < 1 || cfg.Agent.FPS > 30 {
 		return fmt.Errorf("agent.fps must be between 1 and 30, got %d", cfg.Agent.FPS)

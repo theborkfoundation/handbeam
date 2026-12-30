@@ -68,7 +68,7 @@ func TestLoadConfigPartialPreservesDefaults(t *testing.T) {
 	if cfg.Display.ManagedSway.Width != 640 || cfg.Display.ManagedSway.Height != 480 {
 		t.Fatalf("expected default 640x480, got %dx%d", cfg.Display.ManagedSway.Width, cfg.Display.ManagedSway.Height)
 	}
-	if !cfg.Agent.Enabled || cfg.Agent.FPS != 20 || cfg.Agent.Listen != "[::]:8480" {
+	if !cfg.Agent.Enabled || cfg.Agent.Privilege != "user" || cfg.Agent.FPS != 20 || cfg.Agent.Listen != "[::]:8480" {
 		t.Fatalf("expected default agent config, got %+v", cfg.Agent)
 	}
 }
