@@ -16,11 +16,11 @@ import (
 )
 
 func RenderSwayConfig(cfg Config) string {
-	width := cfg.Session.Width
+	width := cfg.Display.ManagedSway.Width
 	if width <= 0 {
 		width = 640
 	}
-	height := cfg.Session.Height
+	height := cfg.Display.ManagedSway.Height
 	if height <= 0 {
 		height = 480
 	}
@@ -28,30 +28,12 @@ func RenderSwayConfig(cfg Config) string {
 		generatedSwayHeader, width, height)
 }
 
-func SwayConfigPath(cfg Config) (string, bool, error) {
-	value := strings.TrimSpace(cfg.Session.SwayConfig)
-	if value == "" {
-		return filepath.Join(RuntimeDir(), "handbeam-session", "sway.conf"), true, nil
-	}
-	path, err := ExpandPath(value)
-	if err != nil {
-		return "", false, fmt.Errorf("resolve sway config path: %w", err)
-	}
-	return path, false, nil
+func SwayConfigPath() string {
+	return filepath.Join(RuntimeDir(), "handbeam-session", "sway.conf")
 }
 
 func EnsureSwayConfig(cfg Config) (string, error) {
-	path, generated, err := SwayConfigPath(cfg)
-	if err != nil {
-		return "", err
-	}
-	if !generated {
-		info, statErr := os.Stat(path)
-		if statErr != nil || info.IsDir() {
-			return "", fmt.Errorf("sway config not found: %s", path)
-		}
-		return path, nil
-	}
+	path := SwayConfigPath()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -65,7 +47,7 @@ func EnsureSwayConfig(cfg Config) (string, error) {
 }
 
 func ResolveLibseat(cfg Config) (string, error) {
-	value := strings.ToLower(strings.TrimSpace(cfg.Session.LibseatBackend))
+	value := strings.ToLower(strings.TrimSpace(cfg.Display.ManagedSway.LibseatBackend))
 	switch value {
 	case "seatd", "builtin":
 		return value, nil
@@ -80,7 +62,7 @@ func ResolveLibseat(cfg Config) (string, error) {
 		}
 		return "builtin", nil
 	default:
-		return "", fmt.Errorf("invalid [session] libseat_backend: %q (use auto, seatd or builtin)", value)
+		return "", fmt.Errorf("invalid [display.managed_sway] libseat_backend: %q (use auto, seatd or builtin)", value)
 	}
 }
 
@@ -115,9 +97,9 @@ func ResolveAgentBinary(cfg Config) (string, error) {
 }
 
 func AgentCommand(cfg Config, binary string) ([]string, error) {
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
+	source, err := DisplaySource(cfg)
+	if err != nil {
+		return nil, err
 	}
 	pskFile, err := ExpandPath(cfg.Agent.PSKFile)
 	if err != nil {
@@ -139,10 +121,22 @@ func AgentCommand(cfg Config, binary string) ([]string, error) {
 		binary,
 		"--listen", listen,
 		"--psk-file", pskFile,
-		"--source", "wlroots",
-		"--wayland-display", display,
 		"--fps", strconv.Itoa(fps),
 		"--audio-source", audioSource,
+	}
+	switch source {
+	case "managed-sway", "external-sway":
+		display, err := SwayDisplayName(cfg)
+		if err != nil {
+			return nil, err
+		}
+		cmd = append(cmd, "--source", "wlroots", "--wayland-display", display)
+	case "kmsdrm":
+		device := strings.TrimSpace(cfg.Display.KMSDRM.Device)
+		if device == "" {
+			device = "/dev/dri/card0"
+		}
+		cmd = append(cmd, "--source", "kmsdrm", "--kms-device", device)
 	}
 	optional := []struct {
 		value string

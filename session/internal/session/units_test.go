@@ -22,11 +22,11 @@ func TestRenderSwayConfig(t *testing.T) {
 	}
 }
 
-func TestEnsureSwayConfigGeneratedRuntime(t *testing.T) {
-	home, runtime := tempHome(t)
+func TestEnsureSwayConfigAlwaysRuntimeGenerated(t *testing.T) {
+	_, runtime := tempHome(t)
 	cfg := DefaultConfig()
-	cfg.Session.Width = 800
-	cfg.Session.Height = 600
+	cfg.Display.ManagedSway.Width = 800
+	cfg.Display.ManagedSway.Height = 600
 	path, err := EnsureSwayConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -42,9 +42,8 @@ func TestEnsureSwayConfigGeneratedRuntime(t *testing.T) {
 	if !strings.Contains(string(data), "output * resolution 800x600") {
 		t.Fatalf("unexpected sway config:\n%s", data)
 	}
-	// Generated runtime config should be regenerated from config each time.
-	cfg.Session.Width = 1024
-	cfg.Session.Height = 768
+	cfg.Display.ManagedSway.Width = 1024
+	cfg.Display.ManagedSway.Height = 768
 	if _, err := EnsureSwayConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -52,45 +51,19 @@ func TestEnsureSwayConfigGeneratedRuntime(t *testing.T) {
 	if !strings.Contains(string(data), "output * resolution 1024x768") {
 		t.Fatalf("generated config not updated:\n%s", data)
 	}
-	_ = home
-}
-
-func TestEnsureSwayConfigCustom(t *testing.T) {
-	home, _ := tempHome(t)
-	cfg := DefaultConfig()
-	customPath := filepath.Join(home, "my-sway.conf")
-	cfg.Session.SwayConfig = customPath
-	if _, err := EnsureSwayConfig(cfg); err == nil {
-		t.Fatal("expected missing custom sway config error")
-	}
-	custom := "# custom\noutput * resolution 1024x768\n"
-	if err := os.WriteFile(customPath, []byte(custom), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	path, err := EnsureSwayConfig(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if path != customPath {
-		t.Fatalf("path = %q want %q", path, customPath)
-	}
-	data, _ := os.ReadFile(customPath)
-	if string(data) != custom {
-		t.Fatalf("custom config was modified:\n%s", data)
-	}
 }
 
 func TestResolveLibseatExplicit(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Session.LibseatBackend = "seatd"
+	cfg.Display.ManagedSway.LibseatBackend = "seatd"
 	if got, err := ResolveLibseat(cfg); err != nil || got != "seatd" {
 		t.Fatalf("got %q err %v", got, err)
 	}
-	cfg.Session.LibseatBackend = "builtin"
+	cfg.Display.ManagedSway.LibseatBackend = "builtin"
 	if got, err := ResolveLibseat(cfg); err != nil || got != "builtin" {
 		t.Fatalf("got %q err %v", got, err)
 	}
-	cfg.Session.LibseatBackend = "nonsense"
+	cfg.Display.ManagedSway.LibseatBackend = "nonsense"
 	if _, err := ResolveLibseat(cfg); err == nil {
 		t.Fatal("expected invalid libseat error")
 	}
@@ -123,7 +96,7 @@ func TestAgentCommandAndResolveBinary(t *testing.T) {
 		"--listen [::]:8480",
 		"--psk-file " + filepath.Join(home, ".config", "handbeam", "psk"),
 		"--source wlroots",
-		"--wayland-display wayland-kiosk",
+		"--wayland-display sway-kiosk",
 		"--fps 20",
 		"--audio-source auto",
 		"--audio-device handbeam_sink.monitor",
@@ -132,6 +105,22 @@ func TestAgentCommandAndResolveBinary(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("agent command missing %q:\n%s", want, joined)
 		}
+	}
+
+	cfg.Display.Source = "kmsdrm"
+	cfg.Display.KMSDRM.Device = "/dev/dri/card1"
+	cmd, err = AgentCommand(cfg, resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined = strings.Join(cmd, " ")
+	for _, want := range []string{"--source kmsdrm", "--kms-device /dev/dri/card1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("kmsdrm agent command missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--wayland-display") {
+		t.Errorf("kmsdrm agent command should not use a Wayland display:\n%s", joined)
 	}
 }
 
@@ -154,7 +143,6 @@ func TestEnsurePSKFile(t *testing.T) {
 	if len(strings.TrimSpace(string(data1))) < 32 {
 		t.Fatalf("PSK too short: %q", data1)
 	}
-	// Second call keeps the existing key.
 	if _, err := EnsurePSKFile(&out, cfg); err != nil {
 		t.Fatal(err)
 	}

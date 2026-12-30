@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func snapshotWaylandSockets(runtime string) map[string]uint64 {
+func snapshotSwaySockets(runtime string) map[string]uint64 {
 	snapshot := make(map[string]uint64)
 	entries, err := os.ReadDir(runtime)
 	if err != nil {
@@ -46,20 +46,27 @@ func snapshotWaylandSockets(runtime string) map[string]uint64 {
 	return snapshot
 }
 
-func ServeWayland(out io.Writer) error {
+func ServeSway(out io.Writer) error {
 	if os.Geteuid() == 0 {
-		return errors.New("serve-wayland must run as the session user, not root")
+		return errors.New("serve-sway must run as the session user, not root")
 	}
 	cfg, _, err := LoadConfig()
 	if err != nil {
 		return err
 	}
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
+	source, err := DisplaySource(cfg)
+	if err != nil {
+		return err
+	}
+	if source != "managed-sway" {
+		return fmt.Errorf("serve-sway requires display.source = managed-sway")
+	}
+	display, err := SwayDisplayName(cfg)
+	if err != nil {
+		return err
 	}
 	if strings.ContainsRune(display, '/') || display == "." || display == ".." {
-		return fmt.Errorf("invalid [session] wayland_display: %q", display)
+		return fmt.Errorf("invalid [display] sway_display: %q", display)
 	}
 	runtime := RuntimeDir()
 	sway, err := exec.LookPath("sway")
@@ -83,11 +90,11 @@ func ServeWayland(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	backends := strings.TrimSpace(cfg.Session.Backends)
+	backends := strings.TrimSpace(cfg.Display.ManagedSway.Backends)
 	if backends == "" {
 		backends = "headless,libinput"
 	}
-	renderer := strings.TrimSpace(cfg.Session.Renderer)
+	renderer := strings.TrimSpace(cfg.Display.ManagedSway.Renderer)
 	if renderer == "" {
 		renderer = "gles2"
 	}
@@ -98,7 +105,7 @@ func ServeWayland(out io.Writer) error {
 	env["WLR_NO_HARDWARE_CURSORS"] = "1"
 	env["LIBSEAT_BACKEND"] = libseat
 
-	known := snapshotWaylandSockets(runtime)
+	known := snapshotSwaySockets(runtime)
 	fmt.Fprintf(out, "starting sway on %s (%s renderer, libseat=%s)\n", runtime, renderer, libseat)
 	cmd := exec.Command(sway, "-c", swayConf)
 	cmd.Env = envSlice(env)
@@ -147,7 +154,7 @@ func ServeWayland(out io.Writer) error {
 	deadline := time.Now().Add(15 * time.Second)
 	for socketName == "" {
 		if time.Now().After(deadline) {
-			return errors.New("sway did not create a Wayland socket within 15s")
+			return errors.New("sway did not create a Sway socket within 15s")
 		}
 		select {
 		case sig := <-sigCh:
@@ -156,12 +163,12 @@ func ServeWayland(out io.Writer) error {
 		case err := <-waitCh:
 			finished = true
 			if err != nil {
-				return fmt.Errorf("sway exited before creating a socket: %w", err)
+				return fmt.Errorf("sway exited before creating a Sway socket: %w", err)
 			}
-			return errors.New("sway exited before creating a socket")
+			return errors.New("sway exited before creating a Sway socket")
 		default:
 		}
-		for name, inode := range snapshotWaylandSockets(runtime) {
+		for name, inode := range snapshotSwaySockets(runtime) {
 			if known[name] != inode {
 				socketName = name
 				break
@@ -172,9 +179,9 @@ func ServeWayland(out io.Writer) error {
 		}
 	}
 	if err := os.Symlink(socketName, alias); err != nil {
-		return fmt.Errorf("publish Wayland socket %s: %w", alias, err)
+		return fmt.Errorf("publish Sway socket %s: %w", alias, err)
 	}
-	fmt.Fprintf(out, "Wayland socket %s, published as %s\n", socketName, display)
+	fmt.Fprintf(out, "Sway socket %s, published as %s\n", socketName, display)
 
 	select {
 	case sig := <-sigCh:

@@ -37,11 +37,11 @@ func setupFakeServicesEnv(t *testing.T) (home, runtime, fakeBin, systemctlLog, s
 		"  case \"$a\" in --unit=*) unit=${a#--unit=} ;; esac\n" +
 		"done\n" +
 		"case \"$unit\" in\n" +
-		"  handbeam-session-wayland.service)\n" +
+		"  handbeam-session-sway.service)\n" +
 		"    mkdir -p \"$XDG_RUNTIME_DIR\"\n" +
-		"    : > \"$XDG_RUNTIME_DIR/wayland-fake\"\n" +
-		"    ln -sf wayland-fake \"$XDG_RUNTIME_DIR/wayland-kiosk\"\n" +
-		"    : > \"$XDG_RUNTIME_DIR/fake-wayland-active\" ;;\n" +
+		"    : > \"$XDG_RUNTIME_DIR/sway-fake\"\n" +
+		"    ln -sf sway-fake \"$XDG_RUNTIME_DIR/sway-kiosk\"\n" +
+		"    : > \"$XDG_RUNTIME_DIR/fake-sway-active\" ;;\n" +
 		"  handbeam-session-virpipe.service)\n" +
 		"    mkdir -p \"$XDG_RUNTIME_DIR/virpipe\"\n" +
 		"    : > \"$XDG_RUNTIME_DIR/virpipe/vtest.sock\"\n" +
@@ -59,8 +59,8 @@ func setupFakeServicesEnv(t *testing.T) (home, runtime, fakeBin, systemctlLog, s
 		"    unit=\"\"\n" +
 		"    for a in \"$@\"; do unit=\"$a\"; done\n" +
 		"    case \"$unit\" in\n" +
-		"      handbeam-session-wayland.service)\n" +
-		"        [ -e \"$XDG_RUNTIME_DIR/fake-wayland-active\" ] && { echo active; exit 0; } || { echo inactive; exit 3; } ;;\n" +
+		"      handbeam-session-sway.service)\n" +
+		"        [ -e \"$XDG_RUNTIME_DIR/fake-sway-active\" ] && { echo active; exit 0; } || { echo inactive; exit 3; } ;;\n" +
 		"      handbeam-session-virpipe.service)\n" +
 		"        [ -e \"$XDG_RUNTIME_DIR/fake-virpipe-active\" ] && { echo active; exit 0; } || { echo inactive; exit 3; } ;;\n" +
 		"      handbeam-session-agent.service)\n" +
@@ -69,8 +69,8 @@ func setupFakeServicesEnv(t *testing.T) (home, runtime, fakeBin, systemctlLog, s
 		"    echo inactive; exit 3 ;;\n" +
 		"esac\n" +
 		"case \"$*\" in\n" +
-		"  *\" stop handbeam-session-wayland.service\"*)\n" +
-		"    rm -f \"$XDG_RUNTIME_DIR/fake-wayland-active\" \"$XDG_RUNTIME_DIR/wayland-kiosk\" \"$XDG_RUNTIME_DIR/wayland-fake\" ;;\n" +
+		"  *\" stop handbeam-session-sway.service\"*)\n" +
+		"    rm -f \"$XDG_RUNTIME_DIR/fake-sway-active\" \"$XDG_RUNTIME_DIR/sway-kiosk\" \"$XDG_RUNTIME_DIR/sway-fake\" ;;\n" +
 		"  *\" stop handbeam-session-virpipe.service\"*)\n" +
 		"    rm -f \"$XDG_RUNTIME_DIR/fake-virpipe-active\" \"$XDG_RUNTIME_DIR/virpipe/vtest.sock\" ;;\n" +
 		"  *\" stop handbeam-session-agent.service\"*)\n" +
@@ -105,14 +105,16 @@ func testHealthServer(t *testing.T) (listen string) {
 
 func sessionConfig(listen string, virpipe bool) string {
 	return fmt.Sprintf(`
-[session]
-wayland_display = "wayland-kiosk"
+[display]
+source = "managed-sway"
+sway_display = "sway-kiosk"
+
+[display.managed_sway]
 width = 640
 height = 480
 renderer = "gles2"
 backends = "headless,libinput"
 libseat_backend = "auto"
-sway_config = ""
 
 [virpipe]
 enabled = %t
@@ -150,7 +152,7 @@ func TestUpStartsTransientServicesValidateAndDown(t *testing.T) {
 		t.Fatalf("up: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{
-		"starting " + WaylandUnit,
+		"starting " + SwayUnit,
 		"starting " + VirpipeUnit,
 		"starting " + AgentUnit,
 	} {
@@ -160,8 +162,8 @@ func TestUpStartsTransientServicesValidateAndDown(t *testing.T) {
 	}
 	runLog := readFileString(t, systemdRunLog)
 	for _, want := range []string{
-		"--unit=" + WaylandUnit,
-		"serve-wayland",
+		"--unit=" + SwayUnit,
+		"serve-sway",
 		"--unit=" + VirpipeUnit,
 		"--socket-path=" + filepath.Join(runtime, "virpipe", "vtest.sock"),
 		"--unit=" + AgentUnit,
@@ -173,7 +175,7 @@ func TestUpStartsTransientServicesValidateAndDown(t *testing.T) {
 			t.Errorf("systemd-run log missing %q:\n%s", want, runLog)
 		}
 	}
-	for _, sig := range []string{waylandSignatureFile, virpipeSignatureFile, agentSignatureFile} {
+	for _, sig := range []string{swaySignatureFile, virpipeSignatureFile, agentSignatureFile} {
 		if _, err := os.Stat(signaturePath(sig)); err != nil {
 			t.Fatalf("signature %s missing: %v", sig, err)
 		}
@@ -206,7 +208,7 @@ func TestUpStartsTransientServicesValidateAndDown(t *testing.T) {
 	for _, want := range []string{
 		"stopped " + AgentUnit,
 		"stopped " + VirpipeUnit,
-		"stopped " + WaylandUnit,
+		"stopped " + SwayUnit,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("down output missing %q:\n%s", want, out.String())
@@ -216,7 +218,7 @@ func TestUpStartsTransientServicesValidateAndDown(t *testing.T) {
 	for _, want := range []string{
 		"stop " + AgentUnit,
 		"stop " + VirpipeUnit,
-		"stop " + WaylandUnit,
+		"stop " + SwayUnit,
 	} {
 		if !strings.Contains(stopLog, want) {
 			t.Errorf("systemctl log missing %q:\n%s", want, stopLog)
@@ -265,7 +267,7 @@ func TestUpReconcilesConfigChangesAndDisabledServices(t *testing.T) {
 	if !strings.Contains(runLog, "--unit="+AgentUnit) || !strings.Contains(runLog, "--fps 10") {
 		t.Fatalf("expected agent restart with new fps:\n%s", runLog)
 	}
-	if strings.Contains(runLog, WaylandUnit) || strings.Contains(runLog, VirpipeUnit) {
+	if strings.Contains(runLog, SwayUnit) || strings.Contains(runLog, VirpipeUnit) {
 		t.Fatalf("unrelated services should not restart:\n%s", runLog)
 	}
 	cfg, _, err := LoadConfig()
@@ -287,7 +289,7 @@ func TestUpReconcilesConfigChangesAndDisabledServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	runLog = readFileString(t, systemdRunLog)
-	if !strings.Contains(runLog, AgentUnit) || strings.Contains(runLog, WaylandUnit) {
+	if !strings.Contains(runLog, AgentUnit) || strings.Contains(runLog, SwayUnit) {
 		t.Fatalf("expected only agent restart after binary update:\n%s", runLog)
 	}
 
@@ -398,11 +400,11 @@ func TestRestartSessionUsesTransientUnits(t *testing.T) {
 	}
 	stopLog := readFileString(t, systemctlLog)
 	runLog := readFileString(t, systemdRunLog)
-	if !strings.Contains(stopLog, "stop "+WaylandUnit) ||
+	if !strings.Contains(stopLog, "stop "+SwayUnit) ||
 		!strings.Contains(stopLog, "stop "+AgentUnit) {
 		t.Fatalf("expected stop calls:\n%s", stopLog)
 	}
-	if !strings.Contains(runLog, "--unit="+WaylandUnit) ||
+	if !strings.Contains(runLog, "--unit="+SwayUnit) ||
 		!strings.Contains(runLog, "--unit="+AgentUnit) {
 		t.Fatalf("expected fresh starts:\n%s", runLog)
 	}
@@ -420,4 +422,97 @@ func TestRestartSessionUsesTransientUnits(t *testing.T) {
 		!strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected disabled virpipe error, got %v", err)
 	}
+}
+
+func TestUpExternalSwayAndKMSDRM(t *testing.T) {
+	t.Run("external-sway", func(t *testing.T) {
+		home, runtime, _, _, systemdRunLog := setupFakeServicesEnv(t)
+		listen := testHealthServer(t)
+		display := "external-sway-test"
+		if err := os.WriteFile(filepath.Join(runtime, display), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeTestConfig(t, home, fmt.Sprintf(`
+[display]
+source = "external-sway"
+sway_display = %q
+
+[virpipe]
+enabled = false
+
+[agent]
+enabled = true
+binary = "~/handbeam-agent"
+listen = %q
+psk_file = "~/.config/handbeam/psk"
+fps = 20
+audio_source = "auto"
+`, display, listen))
+		cfg, _, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := &strings.Builder{}
+		if err := Up(out); err != nil {
+			t.Fatalf("up external-sway: %v\n%s", err, out.String())
+		}
+		if err := ValidateSession(cfg); err != nil {
+			t.Fatalf("validate external-sway: %v", err)
+		}
+		runLog := readFileString(t, systemdRunLog)
+		if strings.Contains(runLog, SwayUnit) {
+			t.Fatalf("external-sway must not start Sway unit:\n%s", runLog)
+		}
+		if !strings.Contains(runLog, AgentUnit) {
+			t.Fatalf("expected agent start:\n%s", runLog)
+		}
+		if got, _, err := BuildSessionEnv(cfg, false, nil); err != nil || got["WAYLAND_DISPLAY"] != display {
+			t.Fatalf("env display=%q err=%v", got["WAYLAND_DISPLAY"], err)
+		}
+	})
+
+	t.Run("kmsdrm", func(t *testing.T) {
+		home, _, _, _, systemdRunLog := setupFakeServicesEnv(t)
+		listen := testHealthServer(t)
+		device := filepath.Join(t.TempDir(), "card0")
+		if err := os.WriteFile(device, nil, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		writeTestConfig(t, home, fmt.Sprintf(`
+[display]
+source = "kmsdrm"
+
+[display.kmsdrm]
+device = %q
+
+[virpipe]
+enabled = false
+
+[agent]
+enabled = true
+binary = "~/handbeam-agent"
+listen = %q
+psk_file = "~/.config/handbeam/psk"
+fps = 20
+audio_source = "auto"
+`, device, listen))
+		cfg, _, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := &strings.Builder{}
+		if err := Up(out); err != nil {
+			t.Fatalf("up kmsdrm: %v\n%s", err, out.String())
+		}
+		if err := ValidateSession(cfg); err != nil {
+			t.Fatalf("validate kmsdrm: %v", err)
+		}
+		runLog := readFileString(t, systemdRunLog)
+		if strings.Contains(runLog, SwayUnit) {
+			t.Fatalf("kmsdrm must not start Sway unit:\n%s", runLog)
+		}
+		if !strings.Contains(runLog, "--source kmsdrm") || !strings.Contains(runLog, "--kms-device "+device) {
+			t.Fatalf("expected kmsdrm agent args:\n%s", runLog)
+		}
+	})
 }

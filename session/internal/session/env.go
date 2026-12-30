@@ -10,15 +10,24 @@ import (
 
 func BuildSessionEnv(cfg Config, noVirpipe bool, extraEnv []string) (map[string]string, []string, error) {
 	runtime := RuntimeDir()
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		display = "wayland-kiosk"
+	source, err := DisplaySource(cfg)
+	if err != nil {
+		return nil, nil, err
 	}
 	env := environMap()
 	env["XDG_RUNTIME_DIR"] = runtime
 	env["DBUS_SESSION_BUS_ADDRESS"] = UserBusAddress()
-	env["WAYLAND_DISPLAY"] = display
-	env["XDG_SESSION_TYPE"] = "wayland"
+	if source == "kmsdrm" {
+		delete(env, "WAYLAND_DISPLAY")
+		delete(env, "XDG_SESSION_TYPE")
+	} else {
+		display, err := SwayDisplayName(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		env["WAYLAND_DISPLAY"] = display
+		env["XDG_SESSION_TYPE"] = "wayland"
+	}
 
 	useVirpipe := cfg.Virpipe.Enabled && !noVirpipe
 	if useVirpipe {

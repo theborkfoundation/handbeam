@@ -1,6 +1,6 @@
 # handbeam-session
 
-`handbeam-session` runs a headless Sway session, an optional shared virpipe
+`handbeam-session` manages a headless Sway session, an optional shared virpipe
 server, and the Handbeam agent on demand as transient systemd user units. It
 does not require an install step or persistent unit files.
 
@@ -29,9 +29,9 @@ handbeam-session down
 handbeam-session env
 handbeam-session status
 handbeam-session doctor
-handbeam-session logs [wayland|virpipe|agent]
+handbeam-session logs [sway|virpipe|agent]
 handbeam-session logs -f agent
-handbeam-session restart [wayland|virpipe|agent]
+handbeam-session restart [sway|virpipe|agent]
 ```
 
 ### `up`
@@ -45,6 +45,8 @@ built-in defaults for omitted fields) is the only source of truth.
 - Starts missing enabled services.
 - Restarts active services when their configuration or binary changed.
 - Stops transient services that are active but disabled in config.
+- Stops the managed Sway service when `display.source` is not
+  `managed-sway`.
 - Leaves already-correct services alone.
 - Waits for sockets and agent health.
 
@@ -65,7 +67,7 @@ If the session is not running or is out of date, they fail with an actionable
 message:
 
 ```text
-error: session is not running (handbeam-session-wayland.service is inactive)
+error: session is not running (handbeam-session-sway.service is inactive)
 run `handbeam-session up` first
 ```
 
@@ -92,16 +94,19 @@ handbeam-session env
 
 ## Environment
 
-The command environment includes:
+For `managed-sway` and `external-sway`, the command environment includes:
 
 ```text
 XDG_RUNTIME_DIR=/run/user/<uid>
 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus
-WAYLAND_DISPLAY=wayland-kiosk
+WAYLAND_DISPLAY=sway-kiosk
 XDG_SESSION_TYPE=wayland
 ```
 
-When virpipe is enabled, it also includes:
+For `kmsdrm`, `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE` are not injected and
+are removed from the inherited command environment.
+
+When virpipe is enabled, the environment also includes:
 
 ```text
 GALLIUM_DRIVER=virpipe
@@ -117,10 +122,12 @@ override variables per command.
 
 - A reachable systemd user manager with `systemctl`, `systemd-run` and
   `journalctl`.
-- `sway` and a working wlroots headless/GLES2 setup.
-- `seatd` (preferred) or a working libseat builtin setup. With
+- For `managed-sway`: `sway`, a working wlroots headless/GLES2 setup, and
+  `seatd` or a working libseat builtin setup. With
   `libseat_backend = "auto"`, the utility uses `seatd` when
   `/run/seatd.sock` is accessible, otherwise `builtin`.
+- For `external-sway`: an existing Sway/Wayland display socket.
+- For `kmsdrm`: an accessible DRM device at `display.kmsdrm.device`.
 - `virgl_test_server` when virpipe is enabled.
 - `ffmpeg` and `pactl` for agent streaming/audio when the agent is enabled.
 - `/dev/uinput` access for virtual input devices.
@@ -133,14 +140,19 @@ Configuration is optional. Without a file, built-in defaults are used. To
 override defaults, create `~/.config/handbeam/session.toml`:
 
 ```toml
-[session]
-wayland_display = "wayland-kiosk"
+[display]
+source = "managed-sway"   # managed-sway | external-sway | kmsdrm
+sway_display = "sway-kiosk"
+
+[display.kmsdrm]
+device = "/dev/dri/card0"
+
+[display.managed_sway]
 width = 640
 height = 480
 renderer = "gles2"
 backends = "headless,libinput"
 libseat_backend = "auto"
-sway_config = ""
 
 [virpipe]
 enabled = false
@@ -159,11 +171,24 @@ audio_bitrate = ""
 encoder = ""
 ```
 
-Notes:
+Display sources:
 
-- `session.sway_config` defaults to an empty string, which generates the sway
-  config at `$XDG_RUNTIME_DIR/handbeam-session/sway.conf` on `up`. Set it to a
-  path to use your own sway config instead.
+- `managed-sway`: start and manage the Sway compositor. `sway_display` is the
+  published runtime socket name. The Sway config is always generated at
+  `$XDG_RUNTIME_DIR/handbeam-session/sway.conf` from the
+  `[display.managed_sway]` values; supplying a custom Sway config is not
+  supported. The agent captures with `--source wlroots --wayland-display
+  <sway_display>`.
+- `external-sway`: use an existing Wayland socket instead of starting Sway.
+  Set `sway_display`, or leave it empty to inherit `WAYLAND_DISPLAY` from the
+  environment. The agent captures with `--source wlroots --wayland-display
+  <display>`.
+- `kmsdrm`: do not start or require a Sway display. The agent captures with
+  `--source kmsdrm --kms-device <display.kmsdrm.device>`. `run` does not inject Wayland
+  environment variables.
+
+Other notes:
+
 - `agent.psk_file` is created automatically with a random key and mode `0600`
   the first time `up` starts the agent.
 - `agent.binary` may be a path or a command name on `PATH`.
@@ -176,7 +201,7 @@ Notes:
 
 The user units are named:
 
-- `handbeam-session-wayland.service`
+- `handbeam-session-sway.service` (only with `display.source = managed-sway`)
 - `handbeam-session-virpipe.service`
 - `handbeam-session-agent.service`
 
@@ -188,7 +213,7 @@ services and `up` can reconcile them.
 Logs are in the user journal:
 
 ```sh
-journalctl --user -u handbeam-session-wayland.service \
+journalctl --user -u handbeam-session-sway.service \
   -u handbeam-session-virpipe.service \
   -u handbeam-session-agent.service
 ```

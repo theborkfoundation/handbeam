@@ -228,13 +228,13 @@ func newRestartCommand() *cobra.Command {
 	}
 }
 
-func newServeWaylandCommand() *cobra.Command {
+func newServeSwayCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:    "serve-wayland",
+		Use:    "serve-sway",
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return ServeWayland(cmd.OutOrStdout())
+			return ServeSway(cmd.OutOrStdout())
 		},
 	}
 }
@@ -261,7 +261,7 @@ func NewRootCommand() *cobra.Command {
 		newDoctorCommand(),
 		newLogsCommand(),
 		newRestartCommand(),
-		newServeWaylandCommand(),
+		newServeSwayCommand(),
 	)
 	return root
 }

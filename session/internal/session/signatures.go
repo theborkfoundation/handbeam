@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	waylandSignatureFile = "wayland.sig"
+	swaySignatureFile    = "sway.sig"
 	virpipeSignatureFile = "virpipe.sig"
 	agentSignatureFile   = "agent.sig"
 )
@@ -70,24 +70,16 @@ func fileIdentity(path string) (string, error) {
 	return path + ":" + hex.EncodeToString(sum[:]), nil
 }
 
-func swayConfigContent(cfg Config) (string, string, error) {
-	path, generated, err := SwayConfigPath(cfg)
+// swaySpec returns the desired signature and transient command for the
+// managed Sway service.
+func swaySpec(cfg Config) (string, []string, error) {
+	source, err := DisplaySource(cfg)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
-	if generated {
-		return path, RenderSwayConfig(cfg), nil
+	if source != "managed-sway" {
+		return "", nil, fmt.Errorf("sway service is only used with display.source = managed-sway")
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", "", fmt.Errorf("sway config not found: %s", path)
-	}
-	return path, string(data), nil
-}
-
-// waylandSpec returns the desired signature and transient command for the
-// Wayland service.
-func waylandSpec(cfg Config) (string, []string, error) {
 	swayPath, err := exec.LookPath("sway")
 	if err != nil {
 		return "", nil, fmt.Errorf("sway not found; install sway first")
@@ -96,10 +88,8 @@ func waylandSpec(cfg Config) (string, []string, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("read sway binary: %w", err)
 	}
-	swayConfPath, swayConf, err := swayConfigContent(cfg)
-	if err != nil {
-		return "", nil, err
-	}
+	swayConfPath := SwayConfigPath()
+	swayConf := RenderSwayConfig(cfg)
 	libseat, err := ResolveLibseat(cfg)
 	if err != nil {
 		return "", nil, err
@@ -112,13 +102,16 @@ func waylandSpec(cfg Config) (string, []string, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("read session binary: %w", err)
 	}
-	sessionJSON, err := json.Marshal(cfg.Session)
+	display, err := SwayDisplayName(cfg)
 	if err != nil {
 		return "", nil, err
 	}
-	display := waylandDisplay(cfg)
+	displayJSON, err := json.Marshal(cfg.Display)
+	if err != nil {
+		return "", nil, err
+	}
 	signature := hashParts(
-		string(sessionJSON),
+		string(displayJSON),
 		swayConfPath,
 		swayConf,
 		libseat,
@@ -127,7 +120,7 @@ func waylandSpec(cfg Config) (string, []string, error) {
 		sessionIdentity,
 		display,
 	)
-	return signature, []string{sessionExe, "serve-wayland"}, nil
+	return signature, []string{sessionExe, "serve-sway"}, nil
 }
 
 func virpipeSpec(cfg Config) (string, []string, error) {

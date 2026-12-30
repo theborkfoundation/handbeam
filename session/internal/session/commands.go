@@ -96,7 +96,7 @@ func Status(out io.Writer) error {
 	}
 	configFile, _ := ConfigPath()
 	runtime := RuntimeDir()
-	libseat, err := ResolveLibseat(cfg)
+	source, err := DisplaySource(cfg)
 	if err != nil {
 		return err
 	}
@@ -106,11 +106,34 @@ func Status(out io.Writer) error {
 	}
 	fmt.Fprintf(out, "config: %s\n", configLabel)
 	fmt.Fprintf(out, "runtime: %s\n", runtime)
-	fmt.Fprintf(out, "libseat: %s\n", libseat)
 
-	display := waylandDisplay(cfg)
-	waylandState := ServiceState(WaylandUnit)
-	fmt.Fprintf(out, "wayland: %s %s; %s\n", WaylandUnit, waylandState, formatSocket(filepath.Join(runtime, display)))
+	switch source {
+	case "managed-sway":
+		libseat, err := ResolveLibseat(cfg)
+		if err != nil {
+			return err
+		}
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			return err
+		}
+		swayState := ServiceState(SwayUnit)
+		fmt.Fprintf(out, "sway: %s %s; %s\n", SwayUnit, swayState, formatSocket(socketPath))
+		fmt.Fprintf(out, "libseat: %s\n", libseat)
+	case "external-sway":
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			fmt.Fprintf(out, "sway: external (%v)\n", err)
+		} else {
+			fmt.Fprintf(out, "sway: external; %s\n", formatSocket(socketPath))
+		}
+	case "kmsdrm":
+		device := strings.TrimSpace(cfg.Display.KMSDRM.Device)
+		if device == "" {
+			device = "/dev/dri/card0"
+		}
+		fmt.Fprintf(out, "sway: kmsdrm; device %s\n", device)
+	}
 
 	if cfg.Virpipe.Enabled {
 		virState := ServiceState(VirpipeUnit)
@@ -203,71 +226,98 @@ func Doctor(out io.Writer) error {
 		}
 	}
 
-	sway, swayErr := exec.LookPath("sway")
-	if swayErr == nil {
-		check(true, false, "sway binary", sway)
+	source, sourceErr := DisplaySource(cfg)
+	if sourceErr != nil {
+		check(false, false, "display source", sourceErr.Error())
 	} else {
-		check(false, false, "sway binary", "not on PATH")
+		check(true, false, "display source", source)
 	}
-	swayConf, generatedSway, err := SwayConfigPath(cfg)
-	if err != nil {
-		check(false, false, "sway config", err.Error())
-	} else if generatedSway {
+
+	switch source {
+	case "managed-sway":
+		sway, swayErr := exec.LookPath("sway")
+		if swayErr == nil {
+			check(true, false, "sway binary", sway)
+		} else {
+			check(false, false, "sway binary", "not on PATH")
+		}
+		swayConf := SwayConfigPath()
 		info, statErr := os.Stat(runtime)
 		if statErr == nil && info.IsDir() {
 			check(true, false, "sway config", "runtime-generated "+swayConf)
 		} else {
 			check(false, false, "sway config", "runtime directory missing: "+runtime)
 		}
-	} else if _, statErr := os.Stat(swayConf); statErr == nil {
-		check(true, false, "sway config", swayConf)
-	} else {
-		check(false, false, "sway config", swayConf+" missing")
-	}
-
-	display := waylandDisplay(cfg)
-	waylandSocket := filepath.Join(runtime, display)
-	waylandActive, _ := IsActive(WaylandUnit)
-	if waylandActive {
-		check(true, false, WaylandUnit, ServiceState(WaylandUnit))
-		if _, err := os.Stat(waylandSocket); err == nil {
-			check(true, false, "Wayland socket", formatSocket(waylandSocket))
+		libseat, err := ResolveLibseat(cfg)
+		if err != nil {
+			check(false, false, "libseat backend", err.Error())
+		} else if libseat == "seatd" {
+			path := "/run/seatd.sock"
+			if _, err := os.Stat(path); err == nil && unix.Access(path, unix.W_OK) == nil {
+				check(true, false, "libseat seatd socket", path)
+			} else {
+				check(false, false, "libseat seatd socket", path+" not accessible")
+			}
 		} else {
-			check(false, false, "Wayland socket", formatSocket(waylandSocket))
+			check(true, false, "libseat backend", "builtin")
 		}
-	} else {
-		check(false, true, WaylandUnit, ServiceState(WaylandUnit)+" (run: handbeam-session up)")
-	}
-
-	libseat, err := ResolveLibseat(cfg)
-	if err != nil {
-		check(false, false, "libseat backend", err.Error())
-	} else if libseat == "seatd" {
-		path := "/run/seatd.sock"
-		if _, err := os.Stat(path); err == nil && unix.Access(path, unix.W_OK) == nil {
-			check(true, false, "libseat seatd socket", path)
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			check(false, false, "Sway display", err.Error())
 		} else {
-			check(false, false, "libseat seatd socket", path+" not accessible")
+			swayActive, _ := IsActive(SwayUnit)
+			if swayActive {
+				check(true, false, SwayUnit, ServiceState(SwayUnit))
+				if _, err := os.Stat(socketPath); err == nil {
+					check(true, false, "Sway socket", formatSocket(socketPath))
+				} else {
+					check(false, false, "Sway socket", formatSocket(socketPath))
+				}
+			} else {
+				check(false, true, SwayUnit, ServiceState(SwayUnit)+" (run: handbeam-session up)")
+			}
 		}
-	} else {
-		check(true, false, "libseat backend", "builtin")
-	}
-
-	renderNodes, _ := filepath.Glob("/dev/dri/renderD*")
-	var accessibleNodes []string
-	for _, node := range renderNodes {
-		if unix.Access(node, unix.W_OK) == nil {
-			accessibleNodes = append(accessibleNodes, node)
+		renderNodes, _ := filepath.Glob("/dev/dri/renderD*")
+		var accessibleNodes []string
+		for _, node := range renderNodes {
+			if unix.Access(node, unix.W_OK) == nil {
+				accessibleNodes = append(accessibleNodes, node)
+			}
 		}
-	}
-	if len(accessibleNodes) > 0 {
-		check(true, false, "DRM render node", strings.Join(accessibleNodes, ", "))
-	} else {
-		detail := "no writable /dev/dri/renderD*"
-		if len(renderNodes) > 0 {
-			detail += " (" + strings.Join(renderNodes, ", ") + ")"
+		if len(accessibleNodes) > 0 {
+			check(true, false, "DRM render node", strings.Join(accessibleNodes, ", "))
+		} else {
+			detail := "no writable /dev/dri/renderD*"
+			if len(renderNodes) > 0 {
+				detail += " (" + strings.Join(renderNodes, ", ") + ")"
+			}
+			check(false, true, "DRM render node", detail)
 		}
-		check(false, true, "DRM render node", detail)
+	case "external-sway":
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			check(false, false, "Sway display", err.Error())
+		} else if _, err := os.Stat(socketPath); err == nil {
+			check(true, false, "Sway display socket", formatSocket(socketPath))
+		} else {
+			check(false, false, "Sway display socket", formatSocket(socketPath))
+		}
+		if active, _ := IsActive(SwayUnit); active {
+			check(false, true, "managed Sway unit", SwayUnit+" is active but display.source is external-sway")
+		}
+	case "kmsdrm":
+		device := strings.TrimSpace(cfg.Display.KMSDRM.Device)
+		if device == "" {
+			device = "/dev/dri/card0"
+		}
+		if err := unix.Access(device, unix.R_OK|unix.W_OK); err == nil {
+			check(true, false, "kmsdrm device", device)
+		} else {
+			check(false, false, "kmsdrm device", "not accessible: "+device)
+		}
+		if active, _ := IsActive(SwayUnit); active {
+			check(false, true, "managed Sway unit", SwayUnit+" is active but display.source is kmsdrm")
+		}
 	}
 
 	if cfg.Virpipe.Enabled {
@@ -376,14 +426,14 @@ func ResolveUnit(name string) (string, error) {
 		return name, nil
 	}
 	switch name {
-	case "wayland", "kiosk", "wayland-kiosk":
-		return WaylandUnit, nil
+	case "sway", "kiosk", "sway-kiosk":
+		return SwayUnit, nil
 	case "virpipe":
 		return VirpipeUnit, nil
 	case "agent", "handbeam-agent":
 		return AgentUnit, nil
 	default:
-		return "", fmt.Errorf("unknown service %q (use wayland, virpipe, agent or a unit name)", name)
+		return "", fmt.Errorf("unknown service %q (use sway, virpipe, agent or a unit name)", name)
 	}
 }
 
@@ -400,7 +450,13 @@ func Logs(service string, follow bool, lines int) error {
 		}
 		units = append(units, unit)
 	} else {
-		units = append(units, WaylandUnit)
+		source, err := DisplaySource(cfg)
+		if err != nil {
+			return err
+		}
+		if source == "managed-sway" {
+			units = append(units, SwayUnit)
+		}
 		if cfg.Virpipe.Enabled {
 			units = append(units, VirpipeUnit)
 		}

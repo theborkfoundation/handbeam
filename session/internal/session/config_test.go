@@ -59,11 +59,14 @@ func TestLoadConfigPartialPreservesDefaults(t *testing.T) {
 	if !cfg.Virpipe.Enabled {
 		t.Fatal("expected virpipe enabled from file")
 	}
-	if cfg.Session.WaylandDisplay != "wayland-kiosk" {
-		t.Fatalf("expected default wayland display, got %q", cfg.Session.WaylandDisplay)
+	if cfg.Display.Source != "managed-sway" {
+		t.Fatalf("expected default display source, got %q", cfg.Display.Source)
 	}
-	if cfg.Session.Width != 640 || cfg.Session.Height != 480 {
-		t.Fatalf("expected default 640x480, got %dx%d", cfg.Session.Width, cfg.Session.Height)
+	if cfg.Display.SwayDisplay != "sway-kiosk" {
+		t.Fatalf("expected default sway display, got %q", cfg.Display.SwayDisplay)
+	}
+	if cfg.Display.ManagedSway.Width != 640 || cfg.Display.ManagedSway.Height != 480 {
+		t.Fatalf("expected default 640x480, got %dx%d", cfg.Display.ManagedSway.Width, cfg.Display.ManagedSway.Height)
 	}
 	if !cfg.Agent.Enabled || cfg.Agent.FPS != 20 || cfg.Agent.Listen != "[::]:8480" {
 		t.Fatalf("expected default agent config, got %+v", cfg.Agent)
@@ -93,5 +96,30 @@ func TestExpandPath(t *testing.T) {
 	want := filepath.Join(home, "foo", "bar")
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestDisplaySourceHelpers(t *testing.T) {
+	cfg := DefaultConfig()
+	if source, err := DisplaySource(cfg); err != nil || source != "managed-sway" {
+		t.Fatalf("default source: %q %v", source, err)
+	}
+	cfg.Display.Source = "external-sway"
+	cfg.Display.SwayDisplay = "custom-display"
+	if got, err := SwayDisplayName(cfg); err != nil || got != "custom-display" {
+		t.Fatalf("external display: %q %v", got, err)
+	}
+	t.Setenv("WAYLAND_DISPLAY", "env-display")
+	cfg.Display.SwayDisplay = ""
+	if got, err := SwayDisplayName(cfg); err != nil || got != "env-display" {
+		t.Fatalf("external env display: %q %v", got, err)
+	}
+	cfg.Display.Source = "kmsdrm"
+	if got, err := SwayDisplayName(cfg); err != nil || got != "" {
+		t.Fatalf("kmsdrm display: %q %v", got, err)
+	}
+	cfg.Display.Source = "bogus"
+	if _, err := DisplaySource(cfg); err == nil {
+		t.Fatal("expected invalid display source error")
 	}
 }

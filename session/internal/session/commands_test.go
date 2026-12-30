@@ -55,7 +55,7 @@ func TestCLIDryRunAndEnv(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"export XDG_RUNTIME_DIR=" + runtime,
-		"export WAYLAND_DISPLAY=wayland-kiosk",
+		"export WAYLAND_DISPLAY=sway-kiosk",
 		"export XDG_SESSION_TYPE=wayland",
 		"export FOO='bar baz'",
 		"./game --flag",
@@ -117,13 +117,13 @@ func TestRunRejectsMissingCommand(t *testing.T) {
 	}
 }
 
-func TestServeWaylandRejectsInvalidDisplay(t *testing.T) {
+func TestServeSwayRejectsInvalidDisplay(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("test must run as non-root")
 	}
 	home, _ := tempHome(t)
-	writeTestConfig(t, home, "[session]\nwayland_display = \"../bad\"\n")
-	if err := ServeWayland(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid [session] wayland_display") {
+	writeTestConfig(t, home, "[display]\nsway_display = \"../bad\"\n")
+	if err := ServeSway(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid [display] sway_display") {
 		t.Fatalf("expected invalid display error, got %v", err)
 	}
 }

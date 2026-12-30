@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func currentExecutablePath() (string, error) {
@@ -22,67 +24,94 @@ func currentExecutablePath() (string, error) {
 	return exe, nil
 }
 
-func waylandDisplay(cfg Config) string {
-	display := strings.TrimSpace(cfg.Session.WaylandDisplay)
-	if display == "" {
-		return "wayland-kiosk"
-	}
-	return display
-}
-
 func removePathIfExists(path string) {
+	if path == "" {
+		return
+	}
 	if _, err := os.Lstat(path); err == nil {
 		_ = os.Remove(path)
 	}
 }
 
-func ensureWayland(out io.Writer, cfg Config) error {
+func ensureSway(out io.Writer, cfg Config) error {
 	if _, err := EnsureSwayConfig(cfg); err != nil {
 		return err
 	}
-	signature, command, err := waylandSpec(cfg)
+	signature, command, err := swaySpec(cfg)
 	if err != nil {
 		return err
 	}
-	runtime := RuntimeDir()
-	display := waylandDisplay(cfg)
-	socketPath := filepath.Join(runtime, display)
+	socketPath, err := SwayDisplaySocketPath(cfg)
+	if err != nil {
+		return err
+	}
 
-	active, err := IsActive(WaylandUnit)
+	active, err := IsActive(SwayUnit)
 	if err != nil {
 		return err
 	}
 	restart := false
 	if active {
-		if readSignature(waylandSignatureFile) != signature {
-			fmt.Fprintf(out, "restarting %s (configuration changed)\n", WaylandUnit)
+		if readSignature(swaySignatureFile) != signature {
+			fmt.Fprintf(out, "restarting %s (configuration changed)\n", SwayUnit)
 			restart = true
 		} else if !pathReady(socketPath, 2*time.Second) {
-			fmt.Fprintf(out, "restarting %s (socket missing)\n", WaylandUnit)
+			fmt.Fprintf(out, "restarting %s (socket missing)\n", SwayUnit)
 			restart = true
 		}
 	}
 	if restart {
-		if _, err := StopUnit(out, WaylandUnit); err != nil {
+		if _, err := StopUnit(out, SwayUnit); err != nil {
 			return err
 		}
 		removePathIfExists(socketPath)
-		removeSignature(waylandSignatureFile)
+		removeSignature(swaySignatureFile)
 	}
 	if !active || restart {
 		removePathIfExists(socketPath)
-		fmt.Fprintf(out, "starting %s\n", WaylandUnit)
-		if err := StartTransientUnit(WaylandUnit, "Handbeam Wayland kiosk", "always", command); err != nil {
+		fmt.Fprintf(out, "starting %s\n", SwayUnit)
+		if err := StartTransientUnit(SwayUnit, "Handbeam Sway compositor", "always", command); err != nil {
 			return err
 		}
-		if err := WaitForPath(socketPath, 15*time.Second, "Wayland socket"); err != nil {
+		if err := WaitForPath(socketPath, 15*time.Second, "Sway socket"); err != nil {
 			return err
 		}
-		if err := writeSignature(waylandSignatureFile, signature); err != nil {
+		if err := writeSignature(swaySignatureFile, signature); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func ensureDisplay(out io.Writer, cfg Config) error {
+	source, err := DisplaySource(cfg)
+	if err != nil {
+		return err
+	}
+	switch source {
+	case "managed-sway":
+		return ensureSway(out, cfg)
+	case "external-sway":
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(socketPath); err != nil {
+			return fmt.Errorf("external Sway display socket not found: %s", socketPath)
+		}
+		return nil
+	case "kmsdrm":
+		device := strings.TrimSpace(cfg.Display.KMSDRM.Device)
+		if device == "" {
+			device = "/dev/dri/card0"
+		}
+		if err := unix.Access(device, unix.R_OK|unix.W_OK); err != nil {
+			return fmt.Errorf("kmsdrm device is not accessible: %s", device)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported display source %q", source)
+	}
 }
 
 func ensureVirpipe(out io.Writer, cfg Config) error {
@@ -199,6 +228,25 @@ func ensureAgent(out io.Writer, cfg Config) error {
 }
 
 func stopDisabledServices(out io.Writer, cfg Config) error {
+	source, err := DisplaySource(cfg)
+	if err != nil {
+		return err
+	}
+	if source != "managed-sway" {
+		stopped, err := StopUnit(out, SwayUnit)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			fmt.Fprintf(out, "stopped %s (display.source is %s)\n", SwayUnit, source)
+		}
+		removeSignature(swaySignatureFile)
+		if socketPath, pathErr := SwayDisplaySocketPath(cfg); pathErr == nil && socketPath != "" {
+			if info, lstatErr := os.Lstat(socketPath); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(socketPath)
+			}
+		}
+	}
 	if !cfg.Virpipe.Enabled {
 		stopped, err := StopUnit(out, VirpipeUnit)
 		if err != nil {
@@ -232,7 +280,7 @@ func Up(out io.Writer) error {
 	if err := stopDisabledServices(out, cfg); err != nil {
 		return err
 	}
-	if err := ensureWayland(out, cfg); err != nil {
+	if err := ensureDisplay(out, cfg); err != nil {
 		return err
 	}
 	if cfg.Virpipe.Enabled {
@@ -255,13 +303,17 @@ func sessionNotReadyError(detail string) error {
 // ValidateSession confirms that services are running and were started from the
 // current configuration. It never starts, stops, or writes anything.
 func ValidateSession(cfg Config) error {
-	inactive := []string{}
-	waylandActive, err := IsActive(WaylandUnit)
+	source, err := DisplaySource(cfg)
 	if err != nil {
 		return err
 	}
-	if !waylandActive {
-		inactive = append(inactive, WaylandUnit+" is inactive")
+	inactive := []string{}
+	swayActive, err := IsActive(SwayUnit)
+	if err != nil {
+		return err
+	}
+	if source == "managed-sway" && !swayActive {
+		inactive = append(inactive, SwayUnit+" is inactive")
 	}
 	virpipeActive, err := IsActive(VirpipeUnit)
 	if err != nil {
@@ -282,18 +334,23 @@ func ValidateSession(cfg Config) error {
 	}
 
 	stale := []string{}
+	if source != "managed-sway" && swayActive {
+		stale = append(stale, SwayUnit+" is active but display.source is "+source)
+	}
 	if !cfg.Virpipe.Enabled && virpipeActive {
 		stale = append(stale, VirpipeUnit+" is active but virpipe is disabled")
 	}
 	if !cfg.Agent.Enabled && agentActive {
 		stale = append(stale, AgentUnit+" is active but agent is disabled")
 	}
-	waylandSig, _, err := waylandSpec(cfg)
-	if err != nil {
-		return sessionNotReadyError(fmt.Sprintf("cannot validate session configuration: %v", err))
-	}
-	if readSignature(waylandSignatureFile) != waylandSig {
-		stale = append(stale, WaylandUnit+" configuration changed")
+	if source == "managed-sway" {
+		swaySig, _, err := swaySpec(cfg)
+		if err != nil {
+			return sessionNotReadyError(fmt.Sprintf("cannot validate session configuration: %v", err))
+		}
+		if readSignature(swaySignatureFile) != swaySig {
+			stale = append(stale, SwayUnit+" configuration changed")
+		}
 	}
 	if cfg.Virpipe.Enabled {
 		virpipeSig, _, err := virpipeSpec(cfg)
@@ -318,9 +375,23 @@ func ValidateSession(cfg Config) error {
 	}
 
 	runtime := RuntimeDir()
-	waylandSocket := filepath.Join(runtime, waylandDisplay(cfg))
-	if _, err := os.Stat(waylandSocket); err != nil {
-		return sessionNotReadyError(fmt.Sprintf("session is not ready (Wayland socket missing: %s)", waylandSocket))
+	switch source {
+	case "managed-sway", "external-sway":
+		socketPath, err := SwayDisplaySocketPath(cfg)
+		if err != nil {
+			return sessionNotReadyError(fmt.Sprintf("cannot resolve Sway display: %v", err))
+		}
+		if _, err := os.Stat(socketPath); err != nil {
+			return sessionNotReadyError(fmt.Sprintf("session is not ready (Sway display socket missing: %s)", socketPath))
+		}
+	case "kmsdrm":
+		device := strings.TrimSpace(cfg.Display.KMSDRM.Device)
+		if device == "" {
+			device = "/dev/dri/card0"
+		}
+		if err := unix.Access(device, unix.R_OK|unix.W_OK); err != nil {
+			return sessionNotReadyError(fmt.Sprintf("session is not ready (kmsdrm device not accessible: %s)", device))
+		}
 	}
 	if cfg.Virpipe.Enabled {
 		virpipeSocket := filepath.Join(runtime, derivedVirpipeSock)
@@ -343,7 +414,7 @@ func Down(out io.Writer) error {
 		cfg = DefaultConfig()
 	}
 	stoppedAny := false
-	for _, unit := range []string{AgentUnit, VirpipeUnit, WaylandUnit} {
+	for _, unit := range []string{AgentUnit, VirpipeUnit, SwayUnit} {
 		stopped, err := StopUnit(out, unit)
 		if err != nil {
 			return err
@@ -355,13 +426,14 @@ func Down(out io.Writer) error {
 			fmt.Fprintf(out, "not running %s\n", unit)
 		}
 	}
-	removeSignature(waylandSignatureFile)
+	removeSignature(swaySignatureFile)
 	removeSignature(virpipeSignatureFile)
 	removeSignature(agentSignatureFile)
 	runtime := RuntimeDir()
-	alias := filepath.Join(runtime, waylandDisplay(cfg))
-	if info, err := os.Lstat(alias); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		_ = os.Remove(alias)
+	if socketPath, pathErr := SwayDisplaySocketPath(cfg); pathErr == nil && socketPath != "" {
+		if info, lstatErr := os.Lstat(socketPath); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(socketPath)
+		}
 	}
 	_ = os.Remove(filepath.Join(runtime, derivedVirpipeSock))
 	_ = os.Remove(filepath.Join(runtime, "virpipe"))
@@ -372,13 +444,22 @@ func Down(out io.Writer) error {
 	return nil
 }
 
-func restartWayland(out io.Writer, cfg Config) error {
-	if _, err := StopUnit(out, WaylandUnit); err != nil {
+func restartSway(out io.Writer, cfg Config) error {
+	source, err := DisplaySource(cfg)
+	if err != nil {
 		return err
 	}
-	removePathIfExists(filepath.Join(RuntimeDir(), waylandDisplay(cfg)))
-	removeSignature(waylandSignatureFile)
-	return ensureWayland(out, cfg)
+	if source != "managed-sway" {
+		return fmt.Errorf("display.source is %s; the Sway service is not used", source)
+	}
+	if _, err := StopUnit(out, SwayUnit); err != nil {
+		return err
+	}
+	if socketPath, pathErr := SwayDisplaySocketPath(cfg); pathErr == nil {
+		removePathIfExists(socketPath)
+	}
+	removeSignature(swaySignatureFile)
+	return ensureSway(out, cfg)
 }
 
 func restartVirpipe(out io.Writer, cfg Config) error {
@@ -414,8 +495,8 @@ func RestartSession(out io.Writer, service string) error {
 			return err
 		}
 		switch unit {
-		case WaylandUnit:
-			if err := restartWayland(out, cfg); err != nil {
+		case SwayUnit:
+			if err := restartSway(out, cfg); err != nil {
 				return err
 			}
 		case VirpipeUnit:
@@ -427,13 +508,19 @@ func RestartSession(out io.Writer, service string) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("unknown service %q (use wayland, virpipe or agent)", service)
+			return fmt.Errorf("unknown service %q (use sway, virpipe or agent)", service)
 		}
 		fmt.Fprintf(out, "restarted %s\n", unit)
 		return nil
 	}
-	if err := restartWayland(out, cfg); err != nil {
+	source, err := DisplaySource(cfg)
+	if err != nil {
 		return err
+	}
+	if source == "managed-sway" {
+		if err := restartSway(out, cfg); err != nil {
+			return err
+		}
 	}
 	if cfg.Virpipe.Enabled {
 		if err := restartVirpipe(out, cfg); err != nil {
