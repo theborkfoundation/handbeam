@@ -3,6 +3,7 @@ export interface ServerEntry {
   name: string
   url: string
   psk: string
+  lastUsedAt?: number
 }
 
 export interface VideoMetadata {

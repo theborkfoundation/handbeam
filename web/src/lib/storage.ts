@@ -1,7 +1,7 @@
 import type { ServerEntry } from './types'
+import { migrateServerUrl } from './ws'
 
 const SERVERS_KEY = 'handbeam.servers.v1'
-const LAST_SERVER_KEY = 'handbeam.lastServer.v1'
 
 function isServerEntry(value: unknown): value is ServerEntry {
   if (!value || typeof value !== 'object') return false
@@ -10,7 +10,9 @@ function isServerEntry(value: unknown): value is ServerEntry {
     typeof entry.id === 'string' &&
     typeof entry.name === 'string' &&
     typeof entry.url === 'string' &&
-    typeof entry.psk === 'string'
+    typeof entry.psk === 'string' &&
+    (entry.lastUsedAt === undefined ||
+      (typeof entry.lastUsedAt === 'number' && Number.isFinite(entry.lastUsedAt)))
   )
 }
 
@@ -20,7 +22,22 @@ export function loadServers(): ServerEntry[] {
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(isServerEntry)
+    const servers = parsed.filter(isServerEntry)
+    let migrated = false
+    const next = servers.map((entry) => {
+      const url = migrateServerUrl(entry.url)
+      if (url === entry.url) return entry
+      migrated = true
+      return { ...entry, url }
+    })
+    if (migrated) {
+      try {
+        localStorage.setItem(SERVERS_KEY, JSON.stringify(next))
+      } catch {
+        // Ignore storage failures.
+      }
+    }
+    return next
   } catch {
     return []
   }
@@ -31,23 +48,6 @@ export function saveServers(servers: ServerEntry[]): void {
     localStorage.setItem(SERVERS_KEY, JSON.stringify(servers))
   } catch {
     // Private browsing or storage full: configuration just won't persist.
-  }
-}
-
-export function loadLastServerId(): string | null {
-  try {
-    return localStorage.getItem(LAST_SERVER_KEY)
-  } catch {
-    return null
-  }
-}
-
-export function saveLastServerId(id: string | null): void {
-  try {
-    if (id) localStorage.setItem(LAST_SERVER_KEY, id)
-    else localStorage.removeItem(LAST_SERVER_KEY)
-  } catch {
-    // Ignore storage failures.
   }
 }
 

@@ -152,9 +152,11 @@ bun run build    # dist/
 
 ### Features
 
-- **Multiple servers** stored in localStorage (name, WebSocket URL, PSK) with
-  add/edit/delete and last-used marker. `http(s)://` URLs are normalized to
-  `ws(s)://`; a bare host gets `/ws`.
+- **Multiple servers** stored in localStorage (name, base URL, PSK,
+  per-server last-used timestamp shown in the list) with add/edit/delete.
+  Enter the base address without `/ws`; `http(s)://` URLs are normalized to
+  `ws(s)://`. The list shows agent health via `/healthz`, and saving a server
+  verifies that endpoint is reachable.
 - **Live stream** via native WebSocket. WebCodecs (`VideoDecoder` and
   `AudioDecoder`) demuxes fragmented MP4 (H.264 Constrained Baseline +
   AAC-LC), renders video frames directly to a canvas, and plays audio through
@@ -182,7 +184,7 @@ bun run build    # dist/
 
 Agents speak plain HTTP/WebSocket (`ws://`) and are expected to sit behind a
 TLS-terminating reverse proxy so the GitHub Pages PWA can connect with
-`wss://`. Example nginx location:
+`wss://` and probe `/healthz` over `https://`. Example nginx locations:
 
 ```nginx
 location /ws {
@@ -193,10 +195,14 @@ location /ws {
     proxy_read_timeout 3600s;
     proxy_buffering off;
 }
+
+location /healthz {
+    proxy_pass http://127.0.0.1:8480/healthz;
+}
 ```
 
-Use `wss://your-host/ws` as the server URL in the viewer and the same PSK as
-`--psk` on the agent.
+Use `wss://your-host` as the server address in the viewer (without `/ws`) and
+the same PSK as `--psk` on the agent.
 
 ### GitHub Pages
 

@@ -33,17 +33,24 @@ export function HelpPage() {
         <h2 className="font-mono text-xs uppercase tracking-[0.18em] text-neutral-500">Connecting</h2>
         <div className="max-w-xl space-y-3 text-sm leading-relaxed text-neutral-400">
           <p>
-            Each server entry stores the agent address and pre-shared key. Enter the address of the
-            agent&apos;s WebSocket endpoint, for example{' '}
-            <code className={codeClass}>wss://handbeam.example.com/ws</code>. A bare host gets{' '}
-            <code className={codeClass}>/ws</code>; <code className={codeClass}>https://</code>{' '}
-            becomes <code className={codeClass}>wss://</code>.
+            Each server entry stores the agent&apos;s base address and pre-shared key. Enter the
+            base address without <code className={codeClass}>/ws</code>, for example{' '}
+            <code className={codeClass}>wss://handbeam.example.com</code> or{' '}
+            <code className={codeClass}>https://handbeam.example.com</code>.{' '}
+            <code className={codeClass}>https://</code> becomes{' '}
+            <code className={codeClass}>wss://</code> when stored, and{' '}
+            <code className={codeClass}>http://</code> becomes{' '}
+            <code className={codeClass}>ws://</code>.
           </p>
           <p>
-            Agents expose <code className={codeClass}>/ws</code> for streaming and{' '}
-            <code className={codeClass}>/healthz</code> for status checks. They serve plain{' '}
-            <code className={codeClass}>ws://</code> and should sit behind a TLS reverse proxy so
-            the viewer connects with <code className={codeClass}>wss://</code>.
+            The viewer derives <code className={codeClass}>/ws</code> for streaming and{' '}
+            <code className={codeClass}>/healthz</code> for health checks. The server list probes{' '}
+            <code className={codeClass}>/healthz</code> to show whether each agent is up, and
+            saving a server verifies that endpoint is reachable. Agents serve plain{' '}
+            <code className={codeClass}>ws://</code> and should sit behind a TLS reverse proxy
+            that exposes both paths so the viewer connects with{' '}
+            <code className={codeClass}>wss://</code> and <code className={codeClass}>https://</code>
+            .
           </p>
         </div>
       </section>

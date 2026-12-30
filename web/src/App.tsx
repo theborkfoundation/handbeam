@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Pencil, Plus, Play, Trash2, X } from 'lucide-react'
+import { Eye, EyeOff, LoaderCircle, Pencil, Plus, Play, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Link,
@@ -12,14 +12,11 @@ import {
 } from 'react-router-dom'
 import { HelpPage } from './components/HelpPage'
 import { StreamView } from './components/StreamView'
-import {
-  loadLastServerId,
-  loadServers,
-  newServerId,
-  saveLastServerId,
-  saveServers,
-} from './lib/storage'
+import { probeServerHealth } from './lib/health'
+import { loadServers, newServerId, saveServers } from './lib/storage'
 import type { ServerEntry } from './lib/types'
+import { useServerHealth } from './lib/useServerHealth'
+import type { ServerHealth } from './lib/useServerHealth'
 import { displayServerUrl, normalizeServerUrl } from './lib/ws'
 
 interface Draft {
@@ -29,25 +26,62 @@ interface Draft {
 }
 
 const inputClass =
-  'w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 outline-none transition placeholder:text-neutral-600 focus:border-neutral-600 focus:ring-1 focus:ring-neutral-700'
+  'w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 outline-none transition placeholder:text-neutral-600 focus:border-neutral-600 focus:ring-1 focus:ring-neutral-700 disabled:opacity-60'
 
 const labelClass = 'mb-1.5 block font-mono text-[11px] uppercase tracking-[0.14em] text-neutral-500'
+
+const lastUsedFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+function formatLastUsed(timestamp: number | undefined): string {
+  if (timestamp === undefined || !Number.isFinite(timestamp)) return 'Never'
+  return lastUsedFormatter.format(timestamp)
+}
+
+function healthIndicator(health: ServerHealth | undefined): {
+  dotClass: string
+  description: string
+} {
+  if (!health || health.status === 'checking') {
+    return {
+      dotClass: 'animate-pulse bg-amber-400 ring-2 ring-amber-400/20',
+      description: 'Checking server health',
+    }
+  }
+  if (health.status === 'up') {
+    return {
+      dotClass: 'bg-emerald-400 ring-2 ring-emerald-400/20',
+      description: 'Server is up',
+    }
+  }
+  return {
+    dotClass: 'bg-rose-400 ring-2 ring-rose-400/20',
+    description: health.error ? `Server is down: ${health.error}` : 'Server is down',
+  }
+}
 
 export default function App() {
   const location = useLocation()
   const history = useHistory()
   const serverMatch = useRouteMatch<{ id: string }>({ path: '/servers/:id', exact: true })
   const [servers, setServers] = useState<ServerEntry[]>(() => loadServers())
-  const [lastServerId, setLastServerId] = useState<string | null>(() => loadLastServerId())
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState<Draft>({ name: '', url: '', psk: '' })
   const [showKey, setShowKey] = useState(false)
   const [formError, setFormError] = useState('')
+  const [savingAction, setSavingAction] = useState<'save' | 'connect' | null>(null)
   const dialogRef = useRef<HTMLFormElement>(null)
+  const saveAttemptRef = useRef(0)
 
   const sortedServers = useMemo(() => servers, [servers])
   const modalVisible = modalOpen && location.pathname === '/'
+  const health = useServerHealth(serverMatch ? [] : servers)
+  const saving = savingAction !== null
 
   const persist = (next: ServerEntry[]) => {
     setServers(next)
@@ -55,24 +89,30 @@ export default function App() {
   }
 
   const openAdd = () => {
+    saveAttemptRef.current += 1
     setEditingId(null)
     setDraft({ name: '', url: '', psk: '' })
     setShowKey(false)
     setFormError('')
+    setSavingAction(null)
     setModalOpen(true)
   }
 
   const openEdit = (server: ServerEntry) => {
+    saveAttemptRef.current += 1
     setEditingId(server.id)
     setDraft({ name: server.name, url: server.url, psk: server.psk })
     setShowKey(false)
     setFormError('')
+    setSavingAction(null)
     setModalOpen(true)
   }
 
   const closeModal = () => {
+    saveAttemptRef.current += 1
     setModalOpen(false)
     setFormError('')
+    setSavingAction(null)
   }
 
   useEffect(() => {
@@ -126,13 +166,21 @@ export default function App() {
     }
   }, [modalVisible])
 
-  const connect = (server: ServerEntry) => {
-    setLastServerId(server.id)
-    saveLastServerId(server.id)
+  const openServer = (server: ServerEntry) => {
     history.push(`/servers/${server.id}`)
   }
 
-  const saveDraft = (connectAfter: boolean) => {
+  const connect = (server: ServerEntry) => {
+    persist(
+      servers.map((entry) =>
+        entry.id === server.id ? { ...entry, lastUsedAt: Date.now() } : entry,
+      ),
+    )
+    openServer(server)
+  }
+
+  const saveDraft = async (connectAfter: boolean) => {
+    if (saving) return
     let normalizedUrl: string
     try {
       normalizedUrl = normalizeServerUrl(draft.url)
@@ -145,6 +193,16 @@ export default function App() {
       setFormError('A pre-shared key is required')
       return
     }
+    const attempt = ++saveAttemptRef.current
+    setSavingAction(connectAfter ? 'connect' : 'save')
+    setFormError('')
+    const probe = await probeServerHealth(normalizedUrl)
+    if (attempt !== saveAttemptRef.current) return
+    if (!probe.up) {
+      setSavingAction(null)
+      setFormError(probe.error ?? 'The agent did not respond to /healthz')
+      return
+    }
     let name = draft.name.trim()
     if (!name) {
       try {
@@ -153,28 +211,27 @@ export default function App() {
         name = 'Handheld'
       }
     }
-    let saved: ServerEntry
-    let next: ServerEntry[]
-    if (editingId) {
-      saved = { id: editingId, name, url: normalizedUrl, psk }
-      next = servers.map((entry) => (entry.id === editingId ? saved : entry))
-    } else {
-      saved = { id: newServerId(), name, url: normalizedUrl, psk }
-      next = [...servers, saved]
+    const existing = editingId ? servers.find((entry) => entry.id === editingId) : undefined
+    const lastUsedAt = connectAfter ? Date.now() : existing?.lastUsedAt
+    const saved: ServerEntry = {
+      id: editingId ?? newServerId(),
+      name,
+      url: normalizedUrl,
+      psk,
+      ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
     }
+    const next = editingId
+      ? servers.map((entry) => (entry.id === editingId ? saved : entry))
+      : [...servers, saved]
     persist(next)
     closeModal()
-    if (connectAfter) connect(saved)
+    if (connectAfter) openServer(saved)
   }
 
   const remove = (server: ServerEntry) => {
     if (!window.confirm(`Delete "${server.name}"?`)) return
     const next = servers.filter((entry) => entry.id !== server.id)
     persist(next)
-    if (lastServerId === server.id) {
-      setLastServerId(null)
-      saveLastServerId(null)
-    }
   }
 
   if (serverMatch) {
@@ -246,54 +303,66 @@ export default function App() {
                 </div>
 
                 <ul className="divide-y divide-neutral-800 border-b border-neutral-800">
-                  {sortedServers.map((server) => (
-                    <li key={server.id} className="flex items-center justify-between gap-4 py-4">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="truncate text-sm font-medium text-neutral-100">
-                            {server.name}
-                          </h3>
-                          {lastServerId === server.id && (
-                            <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.12em] text-neutral-600">
-                              last
+                  {sortedServers.map((server) => {
+                    const indicator = healthIndicator(health[server.id])
+                    return (
+                      <li key={server.id} className="flex items-center justify-between gap-4 py-4">
+                        <div className="min-w-0">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              role="img"
+                              aria-label={indicator.description}
+                              title={indicator.description}
+                              className={`h-2 w-2 shrink-0 rounded-full ${indicator.dotClass}`}
+                            />
+                            <h3 className="truncate text-sm font-medium text-neutral-100">
+                              {server.name}
+                            </h3>
+                          </div>
+                          <p className="mt-0.5 truncate font-mono text-xs text-neutral-500">
+                            {displayServerUrl(server.url)}
+                          </p>
+                          <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[10px] leading-4">
+                            <span className="uppercase tracking-[0.12em] text-neutral-600">
+                              Last used
                             </span>
-                          )}
+                            <span className="text-neutral-400">
+                              {formatLastUsed(server.lastUsedAt)}
+                            </span>
+                          </p>
                         </div>
-                        <p className="mt-0.5 truncate font-mono text-xs text-neutral-500">
-                          {displayServerUrl(server.url)}
-                        </p>
-                      </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => connect(server)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 transition hover:border-neutral-500 hover:text-white active:scale-[0.98]"
-                        >
-                          <Play size={12} fill="currentColor" />
-                          Connect
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Edit ${server.name}`}
-                          title="Edit"
-                          onClick={() => openEdit(server)}
-                          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-neutral-200 active:scale-95"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${server.name}`}
-                          title="Delete"
-                          onClick={() => remove(server)}
-                          className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-rose-400 active:scale-95"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => connect(server)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 transition hover:border-neutral-500 hover:text-white active:scale-[0.98]"
+                          >
+                            <Play size={12} fill="currentColor" />
+                            Connect
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Edit ${server.name}`}
+                            title="Edit"
+                            onClick={() => openEdit(server)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-neutral-200 active:scale-95"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${server.name}`}
+                            title="Delete"
+                            onClick={() => remove(server)}
+                            className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-900 hover:text-rose-400 active:scale-95"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
                 </ul>
               </section>
             )}
@@ -321,7 +390,7 @@ export default function App() {
             className="sheet-bottom w-full max-w-md rounded-t-xl border border-neutral-800 bg-neutral-900 p-5 shadow-2xl sm:rounded-xl sm:p-6"
             onSubmit={(e) => {
               e.preventDefault()
-              saveDraft(true)
+              void saveDraft(true)
             }}
           >
             <div className="mb-5 flex items-center justify-between">
@@ -344,6 +413,7 @@ export default function App() {
                 <input
                   value={draft.name}
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  disabled={saving}
                   placeholder="My handheld"
                   autoComplete="off"
                   className={inputClass}
@@ -355,13 +425,19 @@ export default function App() {
                 <input
                   value={draft.url}
                   onChange={(e) => setDraft({ ...draft, url: e.target.value })}
-                  placeholder="wss://handbeam.example.com/ws"
+                  disabled={saving}
+                  placeholder="wss://handbeam.example.com"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   inputMode="url"
                   className={`${inputClass} font-mono`}
                 />
+                <span className="mt-1.5 block text-[11px] leading-4 text-neutral-500">
+                  Base address without <span className="font-mono text-neutral-400">/ws</span>.
+                  Saving checks the agent&apos;s{' '}
+                  <span className="font-mono text-neutral-400">/healthz</span> endpoint.
+                </span>
               </label>
 
               <label className="block">
@@ -371,6 +447,7 @@ export default function App() {
                     type={showKey ? 'text' : 'password'}
                     value={draft.psk}
                     onChange={(e) => setDraft({ ...draft, psk: e.target.value })}
+                    disabled={saving}
                     placeholder="Agent PSK"
                     autoComplete="off"
                     autoCapitalize="none"
@@ -381,8 +458,9 @@ export default function App() {
                   <button
                     type="button"
                     aria-label={showKey ? 'Hide key' : 'Show key'}
+                    disabled={saving}
                     onClick={() => setShowKey((value) => !value)}
-                    className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-200"
+                    className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-60"
                   >
                     {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
@@ -399,17 +477,23 @@ export default function App() {
             <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
               <button
                 type="button"
-                onClick={() => saveDraft(false)}
-                className="rounded-md border border-neutral-800 px-4 py-2 text-sm text-neutral-300 transition hover:bg-neutral-800 hover:text-white active:scale-[0.98]"
+                disabled={saving}
+                onClick={() => void saveDraft(false)}
+                className="rounded-md border border-neutral-800 px-4 py-2 text-sm text-neutral-300 transition hover:bg-neutral-800 hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
               >
-                Save
+                {savingAction === 'save' ? 'Checking…' : 'Save'}
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98]"
+                disabled={saving}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-950 transition hover:bg-neutral-200 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
               >
-                <Play size={13} fill="currentColor" />
-                Save &amp; Connect
+                {savingAction === 'connect' ? (
+                  <LoaderCircle size={13} className="animate-spin" />
+                ) : (
+                  <Play size={13} fill="currentColor" />
+                )}
+                {savingAction === 'connect' ? 'Checking…' : 'Save & Connect'}
               </button>
             </div>
           </form>

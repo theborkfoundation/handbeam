@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { StreamPlayer, StreamStats } from './player'
 import { WebCodecsPlayer } from './webcodecs'
+import { wsUrlFor } from './ws'
 import type {
   InputCapabilities,
   ServerEntry,
@@ -102,7 +103,7 @@ export function useHandbeam(
     setNeedsGesture(false)
     setStatus(attemptsRef.current > 0 ? 'reconnecting' : 'connecting')
 
-    const ws = new WebSocket(server.url)
+    const ws = new WebSocket(wsUrlFor(server.url))
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
