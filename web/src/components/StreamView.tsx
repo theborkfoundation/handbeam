@@ -105,7 +105,7 @@ export function StreamView({ server, onBack }: StreamViewProps) {
   const send = stream.send
   const [showControls, setShowControls] = useState(true)
   const [touchMode, setTouchMode] = useState(true)
-  const [showStats, setShowStats] = useState(true)
+  const [showStats, setShowStats] = useState(false)
   const heldCodes = useRef<Set<string>>(new Set())
   const dpadState = useRef({ up: false, down: false, left: false, right: false })
 
