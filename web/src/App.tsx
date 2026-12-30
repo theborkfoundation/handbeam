@@ -17,7 +17,7 @@ import { loadServers, newServerId, saveServers } from './lib/storage'
 import type { ServerEntry } from './lib/types'
 import { useServerHealth } from './lib/useServerHealth'
 import type { ServerHealth } from './lib/useServerHealth'
-import { displayServerUrl, normalizeServerUrl } from './lib/ws'
+import { normalizeServerUrl } from './lib/ws'
 
 interface Draft {
   name: string
@@ -331,7 +331,7 @@ export default function App() {
                   {sortedServers.map((server) => {
                     const indicator = healthIndicator(health[server.id])
                     return (
-                      <li key={server.id} className="flex items-center justify-between gap-4 py-4">
+                      <li key={server.id} className="flex items-center justify-between gap-4 py-3">
                         <div className="min-w-0">
                           <div className="flex min-w-0 items-center gap-2">
                             <span
@@ -344,10 +344,7 @@ export default function App() {
                               {server.name}
                             </h3>
                           </div>
-                          <p className="mt-0.5 truncate font-mono text-xs text-neutral-500">
-                            {displayServerUrl(server.url)}
-                          </p>
-                          <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[10px] leading-4">
+                          <p className="mt-1 flex items-center gap-1.5 font-mono text-[10px] leading-4">
                             <span className="uppercase tracking-[0.12em] text-neutral-600">
                               Last used
                             </span>

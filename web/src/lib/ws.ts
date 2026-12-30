@@ -57,7 +57,3 @@ export function healthUrlFor(raw: string): string {
   url.hash = ''
   return url.toString()
 }
-
-export function displayServerUrl(raw: string): string {
-  return raw
-}
