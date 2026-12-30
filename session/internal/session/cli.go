@@ -11,13 +11,14 @@ import (
 
 type RunOptions struct {
 	Name       string
+	Dir        string
 	Background bool
 	NoVirpipe  bool
 	DryRun     bool
 	ExtraEnv   []string
 }
 
-func printTaskDryRun(out io.Writer, cfg Config, name string, background bool) {
+func printTaskDryRun(out io.Writer, cfg Config, name string, background bool, workingDir string) {
 	mode := "foreground"
 	if background {
 		mode = "background"
@@ -28,6 +29,7 @@ func printTaskDryRun(out io.Writer, cfg Config, name string, background bool) {
 		limits = strings.Join(props, ", ")
 	}
 	fmt.Fprintf(out, "# task: %s (%s, %s)\n", name, mode, taskUnitName(name, background))
+	fmt.Fprintf(out, "# working directory: %s\n", workingDir)
 	fmt.Fprintf(out, "# limits: %s\n", limits)
 }
 
@@ -44,12 +46,17 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 	if len(args) == 0 {
 		return errors.New("a command is required, e.g.: handbeam-session run -- ./game")
 	}
+	workingDir, err := resolveWorkingDirectory(opts.Dir)
+	if err != nil {
+		return err
+	}
+	envMap["PWD"] = workingDir
 	if opts.DryRun {
 		name, err := resolveTaskName(opts.Name, false)
 		if err != nil {
 			return err
 		}
-		printTaskDryRun(out, cfg, name, opts.Background)
+		printTaskDryRun(out, cfg, name, opts.Background, workingDir)
 		fmt.Fprintln(out, "# handbeam-session environment")
 		PrintExports(out, envMap, extraKeys)
 		fmt.Fprintln(out, "# command")
@@ -59,7 +66,7 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 	if err := ValidateSession(cfg); err != nil {
 		return err
 	}
-	exe, err := ResolveExecutable(args[0], envMap)
+	exe, err := ResolveExecutableInDir(args[0], envMap, workingDir)
 	if err != nil {
 		return err
 	}
@@ -69,9 +76,9 @@ func Run(out io.Writer, opts RunOptions, rawArgs []string) error {
 	}
 	command := append([]string{exe}, args[1:]...)
 	if opts.Background {
-		return StartBackgroundTask(out, cfg, name, command, envMap)
+		return StartBackgroundTask(out, cfg, name, command, envMap, workingDir)
 	}
-	return StartForegroundTask(cfg, name, command, envMap)
+	return StartForegroundTask(cfg, name, command, envMap, workingDir)
 }
 
 func Shell(out io.Writer, opts RunOptions) error {
@@ -87,12 +94,17 @@ func Shell(out io.Writer, opts RunOptions) error {
 	if shell == "" {
 		shell = "/bin/sh"
 	}
+	workingDir, err := resolveWorkingDirectory(opts.Dir)
+	if err != nil {
+		return err
+	}
+	envMap["PWD"] = workingDir
 	if opts.DryRun {
 		name, err := resolveTaskName(opts.Name, false)
 		if err != nil {
 			return err
 		}
-		printTaskDryRun(out, cfg, name, false)
+		printTaskDryRun(out, cfg, name, false, workingDir)
 		fmt.Fprintln(out, "# handbeam-session environment")
 		PrintExports(out, envMap, extraKeys)
 		fmt.Fprintln(out, "# shell")
@@ -102,7 +114,7 @@ func Shell(out io.Writer, opts RunOptions) error {
 	if err := ValidateSession(cfg); err != nil {
 		return err
 	}
-	exe, err := ResolveExecutable(shell, envMap)
+	exe, err := ResolveExecutableInDir(shell, envMap, workingDir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +122,7 @@ func Shell(out io.Writer, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
-	return StartForegroundTask(cfg, name, []string{exe}, envMap)
+	return StartForegroundTask(cfg, name, []string{exe}, envMap, workingDir)
 }
 
 func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
@@ -128,6 +140,7 @@ func Env(out io.Writer, noVirpipe bool, extraEnv []string) error {
 
 func addRunFlags(cmd *cobra.Command, opts *RunOptions, allowBackground bool) {
 	cmd.Flags().StringVar(&opts.Name, "name", "", "optional task name")
+	cmd.Flags().StringVar(&opts.Dir, "dir", "", "task working directory (default: current directory)")
 	cmd.Flags().BoolVar(&opts.NoVirpipe, "no-virpipe", false, "omit virpipe environment for this command")
 	cmd.Flags().StringArrayVar(&opts.ExtraEnv, "env", nil, "add or override KEY=VALUE (repeatable)")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "print resolved environment and command")

@@ -9,16 +9,42 @@ import (
 
 func TestRenderSwayConfig(t *testing.T) {
 	cfg := DefaultConfig()
-	got := RenderSwayConfig(cfg)
+	got, err := RenderSwayConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{
 		generatedSwayHeader,
 		"xwayland disable",
 		"output * resolution 640x480",
+		"background.png",
 		"for_window [class=\".*\"] fullscreen enable",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
+	}
+
+	cfg.Display.ManagedSway.Background = "#112233"
+	got, err = RenderSwayConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "output * bg #112233 solid_color") {
+		t.Errorf("expected solid background color:\n%s", got)
+	}
+
+	imagePath := filepath.Join(t.TempDir(), "wallpaper.png")
+	if err := os.WriteFile(imagePath, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Display.ManagedSway.Background = imagePath
+	got, err = RenderSwayConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, imagePath) || !strings.Contains(got, "fill") {
+		t.Errorf("expected image background:\n%s", got)
 	}
 }
 
@@ -41,6 +67,9 @@ func TestEnsureSwayConfigAlwaysRuntimeGenerated(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "output * resolution 800x600") {
 		t.Fatalf("unexpected sway config:\n%s", data)
+	}
+	if _, err := os.Stat(filepath.Join(runtime, "handbeam-session", "background.png")); err != nil {
+		t.Fatalf("generated background missing: %v", err)
 	}
 	cfg.Display.ManagedSway.Width = 1024
 	cfg.Display.ManagedSway.Height = 768

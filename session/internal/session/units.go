@@ -5,7 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +19,70 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func RenderSwayConfig(cfg Config) string {
+func clampColor(value float64) uint8 {
+	if value < 0 {
+		return 0
+	}
+	if value > 255 {
+		return 255
+	}
+	return uint8(math.Round(value))
+}
+
+func writeGeneratedBackground(path string) error {
+	const width = 640
+	const height = 480
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	cx := float64(width) * 0.5
+	cy := float64(height) * 0.42
+	for y := 0; y < height; y++ {
+		t := float64(y) / float64(height-1)
+		for x := 0; x < width; x++ {
+			dx := (float64(x) - cx) / (float64(width) * 0.72)
+			dy := (float64(y) - cy) / (float64(height) * 0.72)
+			glow := math.Max(0, 1-math.Sqrt(dx*dx+dy*dy))
+			glow *= glow
+			r := 14 + 9*(1-t) + 24*glow
+			g := 19 + 12*(1-t) + 34*glow
+			b := 28 + 18*(1-t) + 52*glow
+			img.SetRGBA(x, y, color.RGBA{R: clampColor(r), G: clampColor(g), B: clampColor(b), A: 255})
+		}
+	}
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(file, img); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o644)
+}
+
+func backgroundDirective(cfg Config) (string, error) {
+	background := strings.TrimSpace(cfg.Display.ManagedSway.Background)
+	if background == "" {
+		path := filepath.Join(filepath.Dir(SwayConfigPath()), "background.png")
+		return fmt.Sprintf("output * bg %s fill", strconv.Quote(path)), nil
+	}
+	if strings.HasPrefix(background, "#") {
+		return fmt.Sprintf("output * bg %s solid_color", background), nil
+	}
+	path, err := ExpandPath(background)
+	if err != nil {
+		return "", fmt.Errorf("display.managed_sway.background: %w", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return "", fmt.Errorf("display.managed_sway.background image not found: %s", path)
+	}
+	return fmt.Sprintf("output * bg %s fill", strconv.Quote(path)), nil
+}
+
+func RenderSwayConfig(cfg Config) (string, error) {
 	width := cfg.Display.ManagedSway.Width
 	if width <= 0 {
 		width = 640
@@ -24,8 +91,12 @@ func RenderSwayConfig(cfg Config) string {
 	if height <= 0 {
 		height = 480
 	}
-	return fmt.Sprintf("%s\nxwayland disable\noutput * resolution %dx%d\noutput * bg #000000 solid_color\nfor_window [app_id=\".*\"] fullscreen enable\nfor_window [class=\".*\"] fullscreen enable\n",
-		generatedSwayHeader, width, height)
+	background, err := backgroundDirective(cfg)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s\nxwayland disable\noutput * resolution %dx%d\n%s\nfor_window [app_id=\".*\"] fullscreen enable\nfor_window [class=\".*\"] fullscreen enable\n",
+		generatedSwayHeader, width, height, background), nil
 }
 
 func SwayConfigPath() string {
@@ -39,7 +110,16 @@ func EnsureSwayConfig(cfg Config) (string, error) {
 		return "", err
 	}
 	_ = os.Chmod(dir, 0o700)
-	if err := os.WriteFile(path, []byte(RenderSwayConfig(cfg)), 0o644); err != nil {
+	if strings.TrimSpace(cfg.Display.ManagedSway.Background) == "" {
+		if err := writeGeneratedBackground(filepath.Join(dir, "background.png")); err != nil {
+			return "", err
+		}
+	}
+	rendered, err := RenderSwayConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
 		return "", err
 	}
 	_ = os.Chmod(path, 0o644)

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -42,6 +44,42 @@ func ValidateTaskName(name string) error {
 		return fmt.Errorf("task name %q is reserved for anonymous tasks", name)
 	}
 	return nil
+}
+
+func resolveWorkingDirectory(requested string) (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("get current directory: %w", err)
+	}
+	value := strings.TrimSpace(os.ExpandEnv(requested))
+	var target string
+	if value == "" {
+		target = cwd
+	} else {
+		if value == "~" || strings.HasPrefix(value, "~/") {
+			home, err := HomeDir()
+			if err != nil {
+				return "", err
+			}
+			if value == "~" {
+				value = home
+			} else {
+				value = filepath.Join(home, strings.TrimPrefix(value, "~/"))
+			}
+		}
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(cwd, value)
+		}
+		target = filepath.Clean(value)
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("working directory not found or not a directory: %s", target)
+	}
+	if err := unix.Access(target, unix.R_OK|unix.X_OK); err != nil {
+		return "", fmt.Errorf("working directory is not accessible: %s", target)
+	}
+	return target, nil
 }
 
 func taskUnitName(name string, background bool) string {
@@ -128,7 +166,7 @@ func taskProperties(cfg Config) []string {
 	return props
 }
 
-func buildTaskRunArgs(cfg Config, name string, background bool, command []string, env map[string]string) (string, []string, error) {
+func buildTaskRunArgs(cfg Config, name string, background bool, command []string, env map[string]string, workingDir string) (string, []string, error) {
 	if len(command) == 0 {
 		return "", nil, errors.New("task command is empty")
 	}
@@ -144,6 +182,7 @@ func buildTaskRunArgs(cfg Config, name string, background bool, command []string
 		for _, entry := range envSlice(env) {
 			args = append(args, "--setenv="+entry)
 		}
+		args = append(args, "--working-directory="+workingDir)
 	} else {
 		args = append(args, "--scope")
 	}
@@ -155,14 +194,17 @@ func buildTaskRunArgs(cfg Config, name string, background bool, command []string
 	return unit, args, nil
 }
 
-func StartForegroundTask(cfg Config, name string, command []string, env map[string]string) error {
-	_, args, err := buildTaskRunArgs(cfg, name, false, command, env)
+func StartForegroundTask(cfg Config, name string, command []string, env map[string]string, workingDir string) error {
+	_, args, err := buildTaskRunArgs(cfg, name, false, command, env, workingDir)
 	if err != nil {
 		return err
 	}
 	systemdRun, err := exec.LookPath("systemd-run")
 	if err != nil {
 		return errors.New("systemd-run not found")
+	}
+	if err := unix.Chdir(workingDir); err != nil {
+		return fmt.Errorf("change to working directory %s: %w", workingDir, err)
 	}
 	argv := append([]string{"systemd-run"}, args...)
 	if err := unix.Exec(systemdRun, argv, envSlice(env)); err != nil {
@@ -171,8 +213,8 @@ func StartForegroundTask(cfg Config, name string, command []string, env map[stri
 	return nil
 }
 
-func StartBackgroundTask(out io.Writer, cfg Config, name string, command []string, env map[string]string) error {
-	unit, args, err := buildTaskRunArgs(cfg, name, true, command, env)
+func StartBackgroundTask(out io.Writer, cfg Config, name string, command []string, env map[string]string, workingDir string) error {
+	unit, args, err := buildTaskRunArgs(cfg, name, true, command, env, workingDir)
 	if err != nil {
 		return err
 	}

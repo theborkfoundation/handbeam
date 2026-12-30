@@ -36,7 +36,7 @@ func TestTaskPropertiesAndRunArgs(t *testing.T) {
 		t.Fatalf("unexpected properties: %v", props)
 	}
 	env := map[string]string{"PATH": "/bin", "WAYLAND_DISPLAY": "sway-kiosk"}
-	unit, args, err := buildTaskRunArgs(cfg, "game", false, []string{"/bin/true"}, env)
+	unit, args, err := buildTaskRunArgs(cfg, "game", false, []string{"/bin/true"}, env, "/tmp/work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestTaskPropertiesAndRunArgs(t *testing.T) {
 		}
 	}
 
-	unit, args, err = buildTaskRunArgs(cfg, "bg", true, []string{"/bin/true"}, env)
+	unit, args, err = buildTaskRunArgs(cfg, "bg", true, []string{"/bin/true"}, env, "/tmp/work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +76,7 @@ func TestTaskPropertiesAndRunArgs(t *testing.T) {
 		"--unit=handbeam-task-bg.service",
 		"--setenv=PATH=/bin",
 		"--setenv=WAYLAND_DISPLAY=sway-kiosk",
+		"--working-directory=/tmp/work",
 		"-- /bin/true",
 	} {
 		if !strings.Contains(joined, want) {
@@ -219,7 +220,7 @@ func TestTasksKillAndDownWithFakeSystemd(t *testing.T) {
 	cfg := DefaultConfig()
 	env := map[string]string{"PATH": "/bin", "WAYLAND_DISPLAY": "sway-kiosk"}
 	out.Reset()
-	if err := StartBackgroundTask(&out, cfg, "bgtask", []string{"/bin/true"}, env); err != nil {
+	if err := StartBackgroundTask(&out, cfg, "bgtask", []string{"/bin/true"}, env, runtime); err != nil {
 		t.Fatalf("start background task: %v", err)
 	}
 	if !strings.Contains(out.String(), "started task bgtask (handbeam-task-bgtask.service)") {
@@ -232,10 +233,70 @@ func TestTasksKillAndDownWithFakeSystemd(t *testing.T) {
 	for _, want := range []string{
 		"--unit=handbeam-task-bgtask.service",
 		"--setenv=WAYLAND_DISPLAY=sway-kiosk",
+		"--working-directory=" + runtime,
 		"-- /bin/true",
 	} {
 		if !strings.Contains(string(logData), want) {
 			t.Errorf("systemd-run log missing %q:\n%s", want, logData)
 		}
 	}
+}
+
+func TestWorkingDirectoryAndExecutableResolution(t *testing.T) {
+	home, _ := tempHome(t)
+	base := filepath.Join(home, "work", "sub")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orig, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(orig) }()
+	if err := os.Chdir(filepath.Join(home, "work")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveWorkingDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(home, "work") {
+		t.Fatalf("default working directory = %q", got)
+	}
+	got, err = resolveWorkingDirectory("sub")
+	if err != nil || got != base {
+		t.Fatalf("relative working directory = %q err=%v", got, err)
+	}
+	if got, err := resolveWorkingDirectory("~/work/sub"); err != nil || got != base {
+		t.Fatalf("home working directory = %q err=%v", got, err)
+	}
+	if _, err := resolveWorkingDirectory(filepath.Join(home, "missing")); err == nil {
+		t.Fatal("expected missing working directory error")
+	}
+	if _, err := resolveWorkingDirectory(filepath.Join(home, "work")); err != nil {
+		t.Fatal(err)
+	}
+	// A file is not a valid working directory.
+	file := filepath.Join(home, "work", "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveWorkingDirectory(file); err == nil {
+		t.Fatal("expected file working directory error")
+	}
+
+	game := filepath.Join(base, "game")
+	if err := os.WriteFile(game, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"PATH": "."}
+	gotExe, err := ResolveExecutableInDir("./game", env, base)
+	if err != nil || gotExe != game {
+		t.Fatalf("relative executable = %q err=%v", gotExe, err)
+	}
+	gotExe, err = ResolveExecutableInDir("game", env, base)
+	if err != nil || gotExe != game {
+		t.Fatalf("PATH executable = %q err=%v", gotExe, err)
+	}
+	_ = home
 }

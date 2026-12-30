@@ -23,11 +23,12 @@ or copied anywhere on `PATH`.
 handbeam-session up
 handbeam-session run -- ./game
 handbeam-session run --name game -- ./game
-handbeam-session run --background --name server -- ./server
+handbeam-session run --dir ~/Games/game1 -- ./game
+handbeam-session run --background --name server --dir ~/server -- ./server
 handbeam-session run --no-virpipe -- ./game
 handbeam-session run --env FOO=bar --dry-run -- ./game
 handbeam-session shell
-handbeam-session shell --name debug
+handbeam-session shell --name debug --dir ~/Projects/game1
 handbeam-session tasks
 handbeam-session kill game
 handbeam-session kill --all
@@ -112,6 +113,11 @@ under `handbeam-session-tasks.slice`:
   ```
 
 - Without `--name`, an anonymous ID such as `anon-a1b2c3d4` is generated.
+- `--dir <path>` sets the task working directory for both `run` and `shell`.
+  It defaults to the caller's current directory, supports `~`/environment
+  expansion, resolves relative paths against the caller's directory, and
+  validates that the result is an accessible directory. Relative command paths
+  such as `./game` are resolved from that directory, and `PWD` is set to it.
 - Task cgroups keep detached children (`setsid`/double-fork) accounted for and
   killable.
 
@@ -205,6 +211,7 @@ height = 480
 renderer = "gles2"
 backends = "headless,libinput"
 libseat_backend = "auto"
+background = ""
 
 [virpipe]
 enabled = false
@@ -244,7 +251,9 @@ Display sources:
   `$XDG_RUNTIME_DIR/handbeam-session/sway.conf` from the
   `[display.managed_sway]` values; supplying a custom Sway config is not
   supported. The agent captures with `--source wlroots --wayland-display
-  <sway_display>`.
+  <sway_display>`. `background` controls the desktop shown when no window is
+  open: empty generates a dark gradient at runtime, `#rrggbb` uses a solid
+  color, or a path uses that image file.
 - `external-sway`: use an existing Wayland socket instead of starting Sway.
   Set `sway_display`, or leave it empty to inherit `WAYLAND_DISPLAY` from the
   environment. The agent captures with `--source wlroots --wayland-display

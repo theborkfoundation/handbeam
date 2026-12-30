@@ -33,6 +33,9 @@ height = 480
 renderer = "gles2"
 backends = "headless,libinput"
 libseat_backend = "auto"   # auto | seatd | builtin
+# Background when no window is open: empty generates a dark gradient,
+# a #rrggbb value uses a solid color, or a path uses an image file.
+# background = ""
 
 # Settings used only when source = "kmsdrm".
 # [display.kmsdrm]
@@ -96,6 +99,17 @@ func ValidateConfig(cfg Config) error {
 		}
 		if strings.TrimSpace(managed.Backends) == "" {
 			return errors.New("display.managed_sway.backends must not be empty")
+		}
+		background := strings.TrimSpace(managed.Background)
+		if background != "" && !strings.HasPrefix(background, "#") {
+			path, err := ExpandPath(background)
+			if err != nil {
+				return fmt.Errorf("display.managed_sway.background: %w", err)
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.IsDir() {
+				return fmt.Errorf("display.managed_sway.background image not found: %s", path)
+			}
 		}
 		if _, err := ResolveLibseat(cfg); err != nil {
 			return err

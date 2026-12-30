@@ -89,7 +89,10 @@ func swaySpec(cfg Config) (string, []string, error) {
 		return "", nil, fmt.Errorf("read sway binary: %w", err)
 	}
 	swayConfPath := SwayConfigPath()
-	swayConf := RenderSwayConfig(cfg)
+	swayConf, err := RenderSwayConfig(cfg)
+	if err != nil {
+		return "", nil, err
+	}
 	libseat, err := ResolveLibseat(cfg)
 	if err != nil {
 		return "", nil, err

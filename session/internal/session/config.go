@@ -26,6 +26,7 @@ type ManagedSwayConfig struct {
 	Renderer       string `toml:"renderer"`
 	Backends       string `toml:"backends"`
 	LibseatBackend string `toml:"libseat_backend"`
+	Background     string `toml:"background"`
 }
 
 type KMSDRMConfig struct {

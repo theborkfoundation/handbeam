@@ -126,12 +126,24 @@ func stripLeadingDashDash(args []string) []string {
 }
 
 func ResolveExecutable(exe string, env map[string]string) (string, error) {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return ResolveExecutableInDir(exe, env, workingDir)
+}
+
+func ResolveExecutableInDir(exe string, env map[string]string, workingDir string) (string, error) {
 	if strings.ContainsRune(exe, os.PathSeparator) {
-		info, err := os.Stat(exe)
+		path := exe
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(workingDir, path)
+		}
+		info, err := os.Stat(path)
 		if err != nil || info.IsDir() {
 			return "", fmt.Errorf("command not found: %s", exe)
 		}
-		return exe, nil
+		return path, nil
 	}
 	path := env["PATH"]
 	if path == "" {
@@ -140,6 +152,9 @@ func ResolveExecutable(exe string, env map[string]string) (string, error) {
 	for _, dir := range filepath.SplitList(path) {
 		if dir == "" {
 			dir = "."
+		}
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(workingDir, dir)
 		}
 		candidate := filepath.Join(dir, exe)
 		info, err := os.Stat(candidate)
