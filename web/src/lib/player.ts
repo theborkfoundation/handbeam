@@ -1,18 +1,19 @@
 import type { StreamMetadata } from './types'
 
-export type PlayerKind = 'mse' | 'webcodecs'
-
 export interface PlayerStats {
-  kind: PlayerKind
   receivedVideoSamples: number
   drawnFrames: number
   skippedFrames: number
   decodeQueue: number | null
   decodeLatencyMs: number | null
   frameAgeMs: number | null
-  bufferedLagMs: number | null
   audioLeadMs: number | null
+  audioOutputRate: number | null
+  audioClockRate: number | null
   audioDropped: number
+  audioQueueDrops: number
+  audioLeadDrops: number
+  audioErrorDrops: number
   mediaSpeed: number | null
 }
 
@@ -25,7 +26,6 @@ export interface StreamStats extends PlayerStats {
 }
 
 export interface StreamPlayer {
-  readonly kind: PlayerKind
   start(metadata: StreamMetadata): void
   append(data: ArrayBuffer): void
   reset(): void

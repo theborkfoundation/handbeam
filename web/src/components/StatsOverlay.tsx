@@ -24,11 +24,15 @@ export function StatsOverlay({ stats, metadata, muted }: StatsOverlayProps) {
       : stats.audioLeadMs !== null
         ? `lead ${fmtMs(stats.audioLeadMs)}`
         : 'on'
+  const audioDetail =
+    metadata?.audio.enabled && !muted
+      ? `${stats.audioOutputRate !== null ? ` | out ${stats.audioOutputRate.toFixed(0)}/s` : ''}${stats.audioClockRate !== null ? ` | clk ${stats.audioClockRate.toFixed(2)}x` : ''}`
+      : ''
 
   return (
-    <div className="pointer-events-none absolute left-3 top-14 z-30 w-64 rounded-md border border-white/10 bg-black/75 p-2.5 font-mono text-[10px] leading-[1.45] text-neutral-200 shadow-lg backdrop-blur-sm">
+    <div className="pointer-events-none absolute left-3 top-14 z-30 w-72 rounded-md border border-white/10 bg-black/75 p-2.5 font-mono text-[10px] leading-[1.45] text-neutral-200 shadow-lg backdrop-blur-sm">
       <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-100">
-        <span>{stats.kind === 'webcodecs' ? 'WebCodecs' : 'MSE'}</span>
+        <span>WebCodecs</span>
         <span>
           {metadata
             ? `${metadata.video.width}×${metadata.video.height}@${metadata.video.fps}`
@@ -50,21 +54,12 @@ export function StatsOverlay({ stats, metadata, muted }: StatsOverlayProps) {
         </span>
       </div>
 
-      {stats.kind === 'webcodecs' ? (
-        <div className="flex justify-between gap-2">
-          <span className="text-neutral-500">Decode</span>
-          <span>
-            {fmtMs(stats.decodeLatencyMs)} | q {stats.decodeQueue ?? '—'} | skip {stats.skippedFrames}
-          </span>
-        </div>
-      ) : (
-        <div className="flex justify-between gap-2">
-          <span className="text-neutral-500">Buffer</span>
-          <span>
-            {fmtMs(stats.bufferedLagMs)} | skip {stats.skippedFrames}
-          </span>
-        </div>
-      )}
+      <div className="flex justify-between gap-2">
+        <span className="text-neutral-500">Decode</span>
+        <span>
+          {fmtMs(stats.decodeLatencyMs)} | q {stats.decodeQueue ?? '—'} | skip {stats.skippedFrames}
+        </span>
+      </div>
 
       <div className="flex justify-between gap-2">
         <span className="text-neutral-500">Frame</span>
@@ -78,9 +73,20 @@ export function StatsOverlay({ stats, metadata, muted }: StatsOverlayProps) {
         <span className="text-neutral-500">Audio</span>
         <span>
           {audioText}
+          {audioDetail}
           {stats.audioDropped > 0 ? ` | drop ${stats.audioDropped}` : ''}
         </span>
       </div>
+
+      {stats.audioDropped > 0 && (
+        <div className="flex justify-between gap-2 text-amber-300">
+          <span className="text-neutral-500">Drops</span>
+          <span>
+            q {stats.audioQueueDrops} | lead {stats.audioLeadDrops} | err{' '}
+            {stats.audioErrorDrops}
+          </span>
+        </div>
+      )}
 
       <div className="flex justify-between gap-2">
         <span className="text-neutral-500">Session</span>

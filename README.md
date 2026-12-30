@@ -148,15 +148,13 @@ bun run build    # dist/
   add/edit/delete and last-used marker. `http(s)://` URLs are normalized to
   `ws(s)://`; a bare host gets `/ws`.
 - **Live stream** via native WebSocket. WebCodecs (`VideoDecoder` and
-  `AudioDecoder`) renders frames directly to a canvas with low-latency Web Audio;
-  browsers without WebCodecs fall back to `SourceBuffer` /
-  `ManagedMediaSource` (MSE) playing fragmented MP4 (H.264 Constrained Baseline
-  + AAC-LC). WebCodecs requires a secure context (HTTPS or localhost); full
-  WebCodecs audio requires Safari 26+ on iOS/macOS.
+  `AudioDecoder`) demuxes fragmented MP4 (H.264 Constrained Baseline +
+  AAC-LC), renders video frames directly to a canvas, and plays audio through
+  Web Audio. WebCodecs is required; it needs a secure context (HTTPS or
+  localhost), and full WebCodecs audio requires Safari 26+ on iOS/macOS.
 - **Stream stats overlay**: toggle in the header. Shows network bitrate and
-  fragment rate, incoming/drawn FPS, decode latency and queue (WebCodecs) or
-  buffer lag (MSE), skipped frames, frame age, stream clock speed, audio lead
-  and drops, and session time.
+  fragment rate, incoming/drawn FPS, decode latency and queue, skipped frames,
+  frame age, stream clock speed, audio lead/clock/drops, and session time.
 - **Touch forwarding** on the video surface with a visible touch indicator
   (toggle in the header). Single-touch absolute coordinates are sent as
   normalized values.
